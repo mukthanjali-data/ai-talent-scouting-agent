@@ -229,6 +229,14 @@ with tab1:
             jd_text = st.text_area("Or paste JD here", height=180, key="jd_paste",
                                    placeholder="e.g. Looking for a Sales Executive with 3+ years in B2B sales, CRM, lead generation...")
             jd = read_file(jd_file) if jd_file else jd_text
+            st.markdown("### 📋 Upload Candidate Resumes")
+
+resume_files = st.file_uploader(
+    "Upload multiple candidate resumes (PDF / DOCX / TXT)",
+    type=["pdf", "docx", "txt"],
+    accept_multiple_files=True,
+    key="bulk_resume_upload"
+)
 
         with col2:
             st.subheader("⚙️ Settings")
