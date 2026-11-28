@@ -2,8 +2,14 @@ import streamlit as st
 import json
 import docx
 from PyPDF2 import PdfReader
-from brain import analyze, analyze_candidate, extract_requirements, interest_score, ai_assess_interest
-
+from brain import (
+    analyze,
+    analyze_candidate,
+    extract_requirements,
+    extract_candidate_profile,
+    interest_score,
+    ai_assess_interest
+)
 st.set_page_config(page_title="TalentAI Scout", layout="wide", page_icon="🤖")
 
 # ─────────────────────────────────────────
