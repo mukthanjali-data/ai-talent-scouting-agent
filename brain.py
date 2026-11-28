@@ -73,6 +73,56 @@ JD:
 
     except Exception:
         return fallback_skills[:8], fallback_exp, fallback_role
+        # ─────────────────────────────────────────
+# Extract Candidate Profile from Resume
+# ─────────────────────────────────────────
+def extract_candidate_profile(resume_text, filename):
+    prompt = f"""
+Extract candidate information from this resume.
+
+Return ONLY valid JSON in this format:
+{{
+    "name": "",
+    "skills": [],
+    "experience": 0,
+    "location": "N/A",
+    "notice_period": "N/A",
+    "expected_ctc": "N/A"
+}}
+
+Rules:
+- Use only information explicitly stated in the resume.
+- Do not invent skills or experience.
+- Experience must be a number of years.
+- If information is missing, use the defaults shown.
+- Do not treat the filename as proof of candidate details.
+
+Resume:
+{resume_text[:10000]}
+"""
+
+    try:
+        response = model.generate_content(prompt)
+        data = json.loads(response.text)
+
+        return {
+            "name": data.get("name") or filename,
+            "skills": data.get("skills", []),
+            "experience": float(data.get("experience", 0)),
+            "location": data.get("location", "N/A"),
+            "notice_period": data.get("notice_period", "N/A"),
+            "expected_ctc": data.get("expected_ctc", "N/A")
+        }
+
+    except Exception:
+        return {
+            "name": filename,
+            "skills": [],
+            "experience": 0,
+            "location": "N/A",
+            "notice_period": "N/A",
+            "expected_ctc": "N/A"
+        }
 
 # ─────────────────────────────────────────
 # Scoring
