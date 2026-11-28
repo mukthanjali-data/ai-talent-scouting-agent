@@ -75,6 +75,7 @@ JD:
         return fallback_skills[:8], fallback_exp, fallback_role
 
 
+
 # ─────────────────────────────────────────
 # Extract Candidate Profile from Resume
 # ─────────────────────────────────────────
@@ -94,6 +95,7 @@ Return ONLY valid JSON:
 
 Use only information explicitly stated in the resume.
 Do not invent skills or experience.
+Include technical and soft skills when explicitly mentioned.
 
 Resume:
 {resume_text[:10000]}
@@ -101,18 +103,29 @@ Resume:
 
     try:
         response = model.generate_content(prompt)
-        data = json.loads(response.text)
+        raw_text = response.text.strip()
+
+        # Remove Markdown JSON code fences if present
+        raw_text = re.sub(r"^```(?:json)?\s*", "", raw_text)
+        raw_text = re.sub(r"\s*```$", "", raw_text)
+
+        data = json.loads(raw_text)
+
+        skills = data.get("skills", [])
+        if not isinstance(skills, list):
+            skills = []
 
         return {
             "name": data.get("name") or filename,
-            "skills": data.get("skills", []),
-            "experience": float(data.get("experience", 0)),
-            "location": data.get("location", "N/A"),
-            "notice_period": data.get("notice_period", "N/A"),
-            "expected_ctc": data.get("expected_ctc", "N/A")
+            "skills": skills,
+            "experience": float(data.get("experience") or 0),
+            "location": data.get("location") or "N/A",
+            "notice_period": data.get("notice_period") or "N/A",
+            "expected_ctc": data.get("expected_ctc") or "N/A"
         }
 
-    except Exception:
+    except Exception as e:
+        print(f"Resume extraction failed for {filename}: {e}")
         return {
             "name": filename,
             "skills": [],
