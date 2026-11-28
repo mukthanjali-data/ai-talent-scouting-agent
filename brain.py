@@ -10,6 +10,7 @@ genai.configure(api_key=os.getenv("GOOGLE_API_KEY"))
 
 # Model
 model = genai.GenerativeModel("gemini-pro")
+print("GEMINI MODEL INITIALIZED")
 
 # ─────────────────────────────────────────
 # Fallback extractors
