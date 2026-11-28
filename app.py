@@ -228,27 +228,40 @@ with tab1:
 
     else:
         # ── NORMAL VIEW ──
+
         col1, col2 = st.columns([2, 1])
+
         with col1:
             st.subheader("📄 Job Description")
-            jd_file = st.file_uploader("Upload JD (PDF / DOCX / TXT)", ["pdf","docx","txt"], key="jd_upload")
-            jd_text = st.text_area("Or paste JD here", height=180, key="jd_paste",
-                                   placeholder="e.g. Looking for a Sales Executive with 3+ years in B2B sales, CRM, lead generation...")
+            jd_file = st.file_uploader(
+                "Upload JD (PDF / DOCX / TXT)",
+                ["pdf", "docx", "txt"],
+                key="jd_upload"
+            )
+            jd_text = st.text_area(
+                "Or paste JD here",
+                height=180,
+                key="jd_paste",
+                placeholder="e.g. Looking for a Sales Executive with 3+ years in B2B sales, CRM, lead generation..."
+            )
             jd = read_file(jd_file) if jd_file else jd_text
-            st.markdown("### 📋 Upload Candidate Resumes")
 
-resume_files = st.file_uploader(
-    "Upload multiple candidate resumes (PDF / DOCX / TXT)",
-    type=["pdf", "docx", "txt"],
-    accept_multiple_files=True,
-    key="bulk_resume_upload"
-)
+            st.markdown("### 📋 Upload Candidate Resumes")
+            resume_files = st.file_uploader(
+                "Upload multiple candidate resumes (PDF / DOCX / TXT)",
+                type=["pdf", "docx", "txt"],
+                accept_multiple_files=True,
+                key="bulk_resume_upload"
+            )
 
         with col2:
             st.subheader("⚙️ Settings")
-            top_n     = st.slider("Top N candidates", 3, 20, 10)
+            top_n = st.slider("Top N candidates", 3, 20, 10)
             min_score = st.slider("Min Match Score (%)", 0, 70, 0)
-            st.markdown('<p style="color:#64748b;font-size:13px;">💡 Upload PDF/DOCX or paste JD text</p>', unsafe_allow_html=True)
+            st.markdown(
+                '<p style="color:#64748b;font-size:13px;">💡 Upload PDF/DOCX or paste JD text</p>',
+                unsafe_allow_html=True
+            )
 
         if st.button("🔍 Find & Rank Candidates", key="find_btn"):
             if not jd.strip():
@@ -257,9 +270,9 @@ resume_files = st.file_uploader(
                 with st.spinner("🧠 AI parsing JD and scoring candidates..."):
                     req_skills, req_exp, req_role = extract_requirements(jd)
                     st.session_state.req_skills = req_skills
-                    st.session_state.req_exp    = req_exp
-                    st.session_state.req_role   = req_role
-                    st.session_state.jd_cache   = jd
+                    st.session_state.req_exp = req_exp
+                    st.session_state.req_role = req_role
+                    st.session_state.jd_cache = jd
 
                     st.markdown(
                         f'<div class="jd-parsed">✅ <b>JD Parsed</b> — '
@@ -270,58 +283,65 @@ resume_files = st.file_uploader(
                     )
 
                     if resume_files:
-    candidates = []
+                        candidates = []
 
-    for file in resume_files:
-        resume_text = read_file(file)
+                        for file in resume_files:
+                            resume_text = read_file(file)
 
-        if not resume_text.strip():
-            st.warning(f"Could not extract text from {file.name}. Skipping this file.")
-            continue
+                            if not resume_text.strip():
+                                st.warning(f"Could not extract text from {file.name}. Skipping this file.")
+                                continue
 
-        candidate = extract_candidate_profile(resume_text, file.name)
-        candidate["source_file"] = file.name
+                            candidate = extract_candidate_profile(resume_text, file.name)
+                            candidate["source_file"] = file.name
 
-        if not candidate["skills"]:
-            st.warning(f"No skills could be extracted from {file.name}. Skipping this file.")
-            continue
+                            if not candidate["skills"]:
+                                st.warning(f"No skills could be extracted from {file.name}. Skipping this file.")
+                                continue
 
-        candidates.append(candidate)
+                            candidates.append(candidate)
 
-    if not candidates:
-        st.error("No valid candidate resumes could be processed.")
-        st.stop()
+                        if not candidates:
+                            st.error("No valid candidate resumes could be processed.")
+                            st.stop()
 
-else:
-    with open("candidates.json") as f:
-        candidates = json.load(f)
+                    else:
+                        with open("candidates.json") as f:
+                            candidates = json.load(f)
 
                     results = []
                     prog = st.progress(0)
+
                     for i, c in enumerate(candidates):
                         res = analyze_candidate(c, req_skills, req_exp, req_role)
                         interest = st.session_state.interest_scores.get(c["name"], 50)
-                        final    = round(0.65 * res["match_score"] + 0.35 * interest, 2)
+                        final = round(0.65 * res["match_score"] + 0.35 * interest, 2)
+
                         results.append({
-                            "name":          c["name"],
-                            "experience":    c["experience"],
-                            "location":      c.get("location", "N/A"),
+                            "name": c["name"],
+                            "experience": c["experience"],
+                            "location": c.get("location", "N/A"),
                             "notice_period": c.get("notice_period", "N/A"),
-                            "expected_ctc":  c.get("expected_ctc", "N/A"),
-                            "match_score":   res["match_score"],
-                            "interest_score":interest,
-                            "final_score":   final,
-                            "matched":       res["matched"],
-                            "missing":       res["missing"],
-                            "note":          res["recruiter_note"]
+                            "expected_ctc": c.get("expected_ctc", "N/A"),
+                            "match_score": res["match_score"],
+                            "interest_score": interest,
+                            "final_score": final,
+                            "matched": res["matched"],
+                            "missing": res["missing"],
+                            "note": res["recruiter_note"]
                         })
+
                         prog.progress((i + 1) / len(candidates))
 
-                    st.session_state.results         = sorted(results, key=lambda x: x["final_score"], reverse=True)
-                    st.session_state.chat_step       = {}
-                    st.session_state.chat_history    = {}
+                    st.session_state.results = sorted(
+                        results,
+                        key=lambda x: x["final_score"],
+                        reverse=True
+                    )
+                    st.session_state.chat_step = {}
+                    st.session_state.chat_history = {}
                     st.session_state.interest_scores = {}
-                    st.session_state.active_chat     = None
+                    st.session_state.active_chat = None
                     prog.empty()
 
                 st.success(f"✅ Ranked {len(results)} candidates!")
