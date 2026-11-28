@@ -42,53 +42,6 @@ def _fallback_role(text):
 # ─────────────────────────────────────────
 def extract_requirements(jd_text):
     fallback_skills = _fallback_skills(jd_text)
-    fallback_exp    = _fallback_exp(jd_text)
-    fallback_role   = _fallback_role(jd_text)
-
-    prompt = f"""
-Extract role, skills and experience.
-
-Return JSON:
-{{
- "role": "",
- "skills": [],
- "exp_min": 2,
- "exp_max": 5
-}}
-
-JD:
-{jd_text[:2000]}
-"""
-
-    try:
-        response = model.generate_content(prompt)
-        data = json.loads(response.text)
-
-        skills = data.get("skills", fallback_skills)
-        exp_min = int(data.get("exp_min", fallback_exp[0]))
-        exp_max = int(data.get("exp_max", fallback_exp[1]))
-        role = data.get("role", fallback_role)
-
-        return skills[:8], (exp_min, exp_max), role
-
-    prompt = f"""
-Extract candidate information from this resume.
-
-Return ONLY valid JSON in this format:
-{{
-    "name": "",    
-    except Exception:
-        return fallback_skills[:8], fallback_exp, fallback_role
-
-# ─────────────────────────────────────────
-# Extract Candidate Profile from Resume
-# ─────────────────────────────────────────
-
-# ─────────────────────────────────────────
-# Extract JD Requirements
-# ─────────────────────────────────────────
-def extract_requirements(jd_text):
-    fallback_skills = _fallback_skills(jd_text)
     fallback_exp = _fallback_exp(jd_text)
     fallback_role = _fallback_role(jd_text)
 
@@ -129,7 +82,7 @@ def extract_candidate_profile(resume_text, filename):
     prompt = f"""
 Extract candidate information from this resume.
 
-Return ONLY valid JSON in this format:
+Return ONLY valid JSON:
 {{
     "name": "",
     "skills": [],
@@ -139,12 +92,8 @@ Return ONLY valid JSON in this format:
     "expected_ctc": "N/A"
 }}
 
-Rules:
-- Use only information explicitly stated in the resume.
-- Do not invent skills or experience.
-- Experience must be a number of years.
-- If information is missing, use the defaults shown.
-- Do not treat the filename as proof of candidate details.
+Use only information explicitly stated in the resume.
+Do not invent skills or experience.
 
 Resume:
 {resume_text[:10000]}
