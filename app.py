@@ -269,8 +269,32 @@ resume_files = st.file_uploader(
                         unsafe_allow_html=True
                     )
 
-                    with open("candidates.json") as f:
-                        candidates = json.load(f)
+                    if resume_files:
+    candidates = []
+
+    for file in resume_files:
+        resume_text = read_file(file)
+
+        if not resume_text.strip():
+            st.warning(f"Could not extract text from {file.name}. Skipping this file.")
+            continue
+
+        candidate = extract_candidate_profile(resume_text, file.name)
+        candidate["source_file"] = file.name
+
+        if not candidate["skills"]:
+            st.warning(f"No skills could be extracted from {file.name}. Skipping this file.")
+            continue
+
+        candidates.append(candidate)
+
+    if not candidates:
+        st.error("No valid candidate resumes could be processed.")
+        st.stop()
+
+else:
+    with open("candidates.json") as f:
+        candidates = json.load(f)
 
                     results = []
                     prog = st.progress(0)
