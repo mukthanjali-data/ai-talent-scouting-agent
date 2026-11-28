@@ -71,9 +71,58 @@ JD:
 
         return skills[:8], (exp_min, exp_max), role
 
+    prompt = f"""
+Extract candidate information from this resume.
+
+Return ONLY valid JSON in this format:
+{{
+    "name": "",    
     except Exception:
         return fallback_skills[:8], fallback_exp, fallback_role
-        # ─────────────────────────────────────────
+
+# ─────────────────────────────────────────
+# Extract Candidate Profile from Resume
+# ─────────────────────────────────────────
+
+# ─────────────────────────────────────────
+# Extract JD Requirements
+# ─────────────────────────────────────────
+def extract_requirements(jd_text):
+    fallback_skills = _fallback_skills(jd_text)
+    fallback_exp = _fallback_exp(jd_text)
+    fallback_role = _fallback_role(jd_text)
+
+    prompt = f"""
+Extract role, skills and experience.
+
+Return JSON:
+{{
+    "role": "",
+    "skills": [],
+    "exp_min": 2,
+    "exp_max": 5
+}}
+
+JD:
+{jd_text[:2000]}
+"""
+
+    try:
+        response = model.generate_content(prompt)
+        data = json.loads(response.text)
+
+        skills = data.get("skills", fallback_skills)
+        exp_min = int(data.get("exp_min", fallback_exp[0]))
+        exp_max = int(data.get("exp_max", fallback_exp[1]))
+        role = data.get("role", fallback_role)
+
+        return skills[:8], (exp_min, exp_max), role
+
+    except Exception:
+        return fallback_skills[:8], fallback_exp, fallback_role
+
+
+# ─────────────────────────────────────────
 # Extract Candidate Profile from Resume
 # ─────────────────────────────────────────
 def extract_candidate_profile(resume_text, filename):
