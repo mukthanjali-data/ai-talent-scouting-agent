@@ -205,3 +205,33 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Python environments
+.python-version
+
+# Streamlit
+.streamlit/credentials.toml
+
+# Generated application files
+*.csv
+*.pdf
+*.docx
+exports/
+uploads/
+temp/
+tmp/
+
+# Test artifacts
+.pytest_cache/
+.coverage
+htmlcov/
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
