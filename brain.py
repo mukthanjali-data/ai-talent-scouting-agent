@@ -1,301 +1,535 @@
-import google.generativeai as genai
+
+"""TalentAI Scout — candidate matching and assessment engine."""
+
 import json
 import os
 import re
+
 from dotenv import load_dotenv
 
-# Load env
 load_dotenv()
-genai.configure(api_key=os.getenv("GOOGLE_API_KEY"))
 
-# Model
-model = genai.GenerativeModel("gemini-pro")
-print("GEMINI MODEL INITIALIZED")
+# Use the google-genai package listed in requirements.txt.
+try:
+    from google import genai
+except ImportError:
+    genai = None
 
-# ─────────────────────────────────────────
-# Fallback extractors
-# ─────────────────────────────────────────
+API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+
+client = genai.Client(api_key=API_KEY) if genai and API_KEY else None
+
+
+def gemini_available():
+    return client is not None
+
+
+def _generate(prompt):
+    if client is None:
+        raise RuntimeError("Gemini API key is not configured.")
+
+    response = client.models.generate_content(
+        model=MODEL_NAME,
+        contents=prompt
+    )
+
+    if not response.text:
+        raise ValueError("Gemini returned an empty response.")
+
+    return response.text.strip()
+
+
+def _parse_json(raw):
+    raw = re.sub(r"^```(?:json)?\s*", "", raw.strip(), flags=re.I)
+    raw = re.sub(r"\s*```$", "", raw)
+    data = json.loads(raw)
+
+    if not isinstance(data, dict):
+        raise ValueError("Expected a JSON object.")
+
+    return data
+
+
+ALIASES = {
+    "powerbi": "power bi",
+    "power-bi": "power bi",
+    "ms excel": "excel",
+    "microsoft excel": "excel",
+    "ml": "machine learning",
+    "data analytics": "data analysis",
+    "data visualization": "data visualization",
+    "customer relationship management": "crm",
+    "client relationship management": "crm",
+    "recruiting": "recruitment",
+    "talent sourcing": "recruitment",
+    "nlp": "natural language processing",
+}
+
+KNOWN_SKILLS = [
+    "python", "sql", "excel", "power bi", "tableau",
+    "machine learning", "deep learning",
+    "natural language processing", "java", "javascript",
+    "react", "node.js", "aws", "docker", "kubernetes",
+    "mongodb", "postgresql", "data analysis",
+    "data visualization", "statistics", "communication",
+    "leadership", "project management", "sales", "crm",
+    "lead generation", "negotiation", "field sales",
+    "digital marketing", "seo", "social media",
+    "campaign management", "hr", "recruitment",
+    "talent acquisition", "screening", "interviewing",
+    "business analysis", "stakeholder management",
+    "documentation", "reporting", "operations",
+    "process management", "data entry", "analytics",
+    "client handling", "target achievement"
+]
+
+
+def _normalise_skill(skill):
+    value = re.sub(r"\s+", " ", str(skill or "").strip().lower())
+    return ALIASES.get(value, value)
+
+
+def _clean_skills(skills):
+    if not isinstance(skills, list):
+        return []
+
+    result = []
+    seen = set()
+
+    for skill in skills:
+        value = _normalise_skill(skill)
+
+        if value and value not in seen:
+            result.append(value)
+            seen.add(value)
+
+    return result
+
+
 def _fallback_skills(text):
-    known = [
-        "python","sql","excel","power bi","tableau","machine learning",
-        "deep learning","nlp","java","javascript","react","node.js","aws",
-        "docker","kubernetes","mongodb","postgresql","data analysis",
-        "communication","leadership","project management","sales","crm",
-        "lead generation","negotiation","field sales","digital marketing",
-        "seo","social media","hr","recruitment","talent acquisition"
-    ]
-    tl = text.lower()
-    return [s for s in known if s in tl]
+    text = str(text or "").lower()
+    found = []
+
+    for skill in KNOWN_SKILLS:
+        pattern = r"(?<![a-z0-9+#.])" + re.escape(skill) + r"(?![a-z0-9+#.])"
+
+        if re.search(pattern, text):
+            found.append(skill)
+
+    return _clean_skills(found)
+
 
 def _fallback_exp(text):
-    match = re.search(r'(\d+)\s*year', text.lower())
-    return (int(match.group(1)), int(match.group(1)) + 2) if match else (2, 5)
+    text = str(text or "").lower()
+
+    match = re.search(
+        r"(\d+(?:\.\d+)?)\s*(?:-|to)\s*(\d+(?:\.\d+)?)\s*years?",
+        text
+    )
+
+    if match:
+        return float(match.group(1)), float(match.group(2))
+
+    match = re.search(r"(\d+(?:\.\d+)?)\s*\+?\s*years?", text)
+
+    if match:
+        years = float(match.group(1))
+        return years, years
+
+    return None, None
+
 
 def _fallback_role(text):
-    if "data analyst" in text.lower():
-        return "Data Analyst"
-    if "sales" in text.lower():
-        return "Sales Executive"
-    return "Unknown Role"
+    text = str(text or "").lower()
 
-# ─────────────────────────────────────────
-# Extract JD Requirements
-# ─────────────────────────────────────────
+    roles = [
+        ("Data Analyst", "data analyst"),
+        ("Sales Executive", "sales executive"),
+        ("HR / Recruiter", "recruiter"),
+        ("Digital Marketing", "digital marketing"),
+        ("Business Analyst", "business analyst"),
+        ("Software Developer", "software developer")
+    ]
+
+    for role, keyword in roles:
+        if keyword in text:
+            return role
+
+    return "Role not identified"
+
+
 def extract_requirements(jd_text):
+    jd_text = str(jd_text or "").strip()
+
     fallback_skills = _fallback_skills(jd_text)
     fallback_exp = _fallback_exp(jd_text)
     fallback_role = _fallback_role(jd_text)
 
-    prompt = f"""
-Extract role, skills and experience.
+    if not jd_text:
+        return [], (None, None), fallback_role
 
-Return JSON:
+    prompt = f"""
+Extract job requirements from this description.
+
+Return only valid JSON:
 {{
-    "role": "",
-    "skills": [],
-    "exp_min": 2,
-    "exp_max": 5
+  "role": "job title",
+  "skills": [],
+  "exp_min": null,
+  "exp_max": null
 }}
 
-JD:
-{jd_text[:2000]}
+Only include explicitly stated requirements.
+Use null for unspecified experience.
+
+JOB DESCRIPTION:
+{jd_text[:12000]}
 """
 
     try:
-        response = model.generate_content(prompt)
-        data = json.loads(response.text)
+        data = _parse_json(_generate(prompt))
 
-        skills = data.get("skills", fallback_skills)
-        exp_min = int(data.get("exp_min", fallback_exp[0]))
-        exp_max = int(data.get("exp_max", fallback_exp[1]))
-        role = data.get("role", fallback_role)
+        skills = _clean_skills(data.get("skills", []))
+        if not skills:
+            skills = fallback_skills
 
-        return skills[:8], (exp_min, exp_max), role
+        minimum = data.get("exp_min")
+        maximum = data.get("exp_max")
+
+        minimum = float(minimum) if minimum is not None else fallback_exp[0]
+        maximum = float(maximum) if maximum is not None else fallback_exp[1]
+
+        if minimum is not None and maximum is not None and maximum < minimum:
+            minimum, maximum = maximum, minimum
+
+        role = str(data.get("role") or fallback_role).strip()
+
+        return skills[:20], (minimum, maximum), role
 
     except Exception:
-        return fallback_skills[:8], fallback_exp, fallback_role
+        return fallback_skills[:20], fallback_exp, fallback_role
 
 
+def extract_candidate_profile(resume_text, filename="Candidate"):
+    resume_text = str(resume_text or "").strip()
 
-# ─────────────────────────────────────────
-# Extract Candidate Profile from Resume
-# ─────────────────────────────────────────
-def extract_candidate_profile(resume_text, filename):
+    fallback_name = os.path.splitext(os.path.basename(filename))[0]
+
+    fallback = {
+        "candidate_id": "",
+        "name": fallback_name or "Candidate",
+        "skills": _fallback_skills(resume_text),
+        "experience": None,
+        "location": "Not provided",
+        "notice_period": "Not provided",
+        "expected_ctc": "Not provided"
+    }
+
+    exp_min, _ = _fallback_exp(resume_text)
+
+    if exp_min is not None:
+        fallback["experience"] = exp_min
+
+    if not resume_text:
+        return fallback
+
     prompt = f"""
-Extract candidate information from this resume.
+Extract information explicitly stated in this resume.
 
-Return ONLY valid JSON:
+Return only valid JSON:
 {{
-    "name": "",
-    "skills": [],
-    "experience": 0,
-    "location": "N/A",
-    "notice_period": "N/A",
-    "expected_ctc": "N/A"
+  "name": "",
+  "skills": [],
+  "experience": null,
+  "location": "Not provided",
+  "notice_period": "Not provided",
+  "expected_ctc": "Not provided"
 }}
 
-Use only information explicitly stated in the resume.
-Do not invent skills or experience.
-Include technical and soft skills when explicitly mentioned.
+Do not invent information.
+Use null when experience is unclear.
 
-Resume:
-{resume_text[:10000]}
+RESUME:
+{resume_text[:14000]}
 """
 
     try:
-        response = model.generate_content(prompt)
-        raw_text = response.text.strip()
+        data = _parse_json(_generate(prompt))
 
-        # Remove Markdown JSON code fences if present
-        raw_text = re.sub(r"^```(?:json)?\s*", "", raw_text)
-        raw_text = re.sub(r"\s*```$", "", raw_text)
+        skills = _clean_skills(data.get("skills", []))
 
-        data = json.loads(raw_text)
+        experience = data.get("experience")
 
-        skills = data.get("skills", [])
-        if not isinstance(skills, list):
-            skills = []
+        try:
+            experience = float(experience) if experience is not None else None
+            if experience is not None and experience < 0:
+                experience = None
+        except (TypeError, ValueError):
+            experience = None
 
         return {
-            "name": data.get("name") or filename,
-            "skills": skills,
-            "experience": float(data.get("experience") or 0),
-            "location": data.get("location") or "N/A",
-            "notice_period": data.get("notice_period") or "N/A",
-            "expected_ctc": data.get("expected_ctc") or "N/A"
+            "candidate_id": "",
+            "name": str(data.get("name") or fallback["name"]),
+            "skills": skills or fallback["skills"],
+            "experience": experience if experience is not None else fallback["experience"],
+            "location": str(data.get("location") or "Not provided"),
+            "notice_period": str(data.get("notice_period") or "Not provided"),
+            "expected_ctc": str(data.get("expected_ctc") or "Not provided")
         }
 
-    except Exception as e:
-        print(f"Resume extraction failed for {filename}: {e}")
-        return {
-            "name": filename,
-            "skills": [],
-            "experience": 0,
-            "location": "N/A",
-            "notice_period": "N/A",
-            "expected_ctc": "N/A"
-        }
+    except Exception:
+        return fallback
 
-# ─────────────────────────────────────────
-# Scoring
-# ─────────────────────────────────────────
+
+def _experience_points(candidate_exp, exp_range):
+    if candidate_exp is None:
+        return None
+
+    try:
+        years = float(candidate_exp)
+    except (TypeError, ValueError):
+        return None
+
+    if years < 0:
+        return None
+
+    minimum, maximum = exp_range
+
+    if minimum is None and maximum is None:
+        return 30.0
+
+    minimum = minimum if minimum is not None else 0
+    maximum = maximum if maximum is not None else minimum
+
+    if years < minimum:
+        if minimum <= 0:
+            return 30.0
+
+        return round(30 * years / minimum, 2)
+
+    return 30.0
+
+
 def _score(required_skills, exp_range, candidate_skills, candidate_exp):
-    req = [s.lower() for s in required_skills]
-    can = [s.lower() for s in candidate_skills]
+    required = _clean_skills(required_skills)
+    candidate = _clean_skills(candidate_skills)
 
-    matched = [s for s in candidate_skills if s.lower() in req]
-    missing = [s for s in required_skills if s.lower() not in can]
+    candidate_set = set(candidate)
 
-    skill_score = (len(matched) / len(required_skills)) * 70 if required_skills else 70
-    exp_score = 20 if candidate_exp >= exp_range[0] else 10
+    matched = [skill for skill in required if skill in candidate_set]
+    missing = [skill for skill in required if skill not in candidate_set]
 
-    total = round(min(100, skill_score + exp_score), 2)
+    skill_points = (
+        70 * len(matched) / len(required)
+        if required else 70
+    )
 
-    return total, matched, missing
+    exp_points = _experience_points(candidate_exp, exp_range)
 
-# ─────────────────────────────────────────
-# Recruiter Note
-# ─────────────────────────────────────────
-def _ai_note(role, req_skills, candidate_name, candidate_skills, candidate_exp, match_score):
+    if exp_points is None:
+        # Unknown experience is not treated as zero.
+        score = skill_points / 70 * 100
+    else:
+        score = skill_points + exp_points
+
+    score = round(max(0, min(100, score)), 2)
+
+    breakdown = {
+        "skills": round(skill_points, 2),
+        "experience": exp_points
+    }
+
+    return score, matched, missing, breakdown
+
+
+def _ai_note(role, req_skills, candidate_name,
+             candidate_skills, candidate_exp, match_score,
+             matched=None, missing=None):
+
+    matched = matched or []
+    missing = missing or []
+
+    fallback = (
+        f"{candidate_name} has a {match_score:.1f}% match for {role}. "
+        f"Matched skills: {', '.join(matched) or 'None identified'}. "
+        f"Skills to verify: {', '.join(missing) or 'None identified'}."
+    )
+
     prompt = f"""
-Role: {role}
-Required Skills: {', '.join(req_skills)}
-Candidate: {candidate_name}
-Skills: {', '.join(candidate_skills)}
-Experience: {candidate_exp}
-Score: {match_score}
+Write two concise, evidence-based recruiter sentences.
+Do not invent facts or make a hiring decision.
 
-Write 2 short sentences: fit + action.
+Role: {role}
+Required skills: {req_skills}
+Candidate skills: {candidate_skills}
+Experience: {candidate_exp}
+Matched skills: {matched}
+Missing skills: {missing}
+Match score: {match_score}/100
 """
 
     try:
-        response = model.generate_content(prompt)
-        text = response.text.strip()
-
-        if text and len(text) > 20:
-            return text
-        raise ValueError
-
+        note = _generate(prompt)
+        return note if len(note) > 20 else fallback
     except Exception:
-        fit = "strong" if match_score >= 70 else "partial" if match_score >= 50 else "weak"
-        return f"{candidate_name} shows {fit} fit. Recommend interview."
+        return fallback
 
-# ─────────────────────────────────────────
-# Analyze structured candidate
-# ─────────────────────────────────────────
+
 def analyze_candidate(*args):
-    """
-    Handles both:
-    1) analyze_candidate(jd_text, candidate)
-    2) analyze_candidate(candidate, skills, exp, role)
-    3) analyze_candidate(jd, candidate, skills, exp, role)
-    """
-
-    # Case 1: Full 5 args (your current app call)
     if len(args) == 5:
         _, candidate, skills, exp_range, role = args
 
-    # Case 2: Clean 4 args
     elif len(args) == 4:
         candidate, skills, exp_range, role = args
 
-    # Case 3: Only JD + candidate
     elif len(args) == 2:
         jd_text, candidate = args
         skills, exp_range, role = extract_requirements(jd_text)
 
     else:
-        raise ValueError("Invalid arguments passed to analyze_candidate")
+        raise ValueError("Invalid analyze_candidate arguments.")
 
-    # Scoring
-    score, matched, missing = _score(
-        skills,
-        exp_range,
+    if not isinstance(candidate, dict):
+        raise TypeError("Candidate must be a dictionary.")
+
+    score, matched, missing, breakdown = _score(
+        skills or [],
+        exp_range or (None, None),
         candidate.get("skills", []),
-        candidate.get("experience", 0)
+        candidate.get("experience")
     )
 
-    # AI note (safe fallback)
-    try:
-        note = _ai_note(
-            role,
-            skills,
-            candidate.get("name", "Candidate"),
-            candidate.get("skills", []),
-            candidate.get("experience", 0),
-            score
-        )
-    except:
-        note = f"{candidate.get('name','Candidate')} shows a {score}% match."
+    name = candidate.get("name", "Candidate")
+
+    note = _ai_note(
+        role,
+        skills or [],
+        name,
+        candidate.get("skills", []),
+        candidate.get("experience"),
+        score,
+        matched,
+        missing
+    )
 
     return {
         "match_score": score,
         "matched": matched,
         "missing": missing,
+        "score_breakdown": breakdown,
         "recruiter_note": note,
         "role": role
     }
 
-# ─────────────────────────────────────────
-# Analyze free text
-# ─────────────────────────────────────────
+
 def analyze(jd_text, resume_text):
     skills, exp_range, role = extract_requirements(jd_text)
 
-    candidate_skills = _fallback_skills(resume_text)
-    exp_match = re.search(r'(\d+)\s*year', resume_text.lower())
-    candidate_exp = int(exp_match.group(1)) if exp_match else 2
+    profile = extract_candidate_profile(resume_text, "Candidate")
 
-    score, matched, missing = _score(
-        skills, exp_range,
-        candidate_skills, candidate_exp
-    )
+    result = analyze_candidate(profile, skills, exp_range, role)
 
-    note = _ai_note(role, skills, "Candidate",
-                    candidate_skills, candidate_exp, score)
+    result["candidate_profile"] = profile
 
-    return {
-        "match_score": score,
-        "matched": matched,
-        "missing": missing,
-        "recruiter_note": note,
-        "role": role
-    }
+    return result
 
-# ─────────────────────────────────────────
-# Interest Assessment
-# ─────────────────────────────────────────
-def ai_assess_interest(name, question, answer, history):
-    try:
-        response = model.generate_content(answer)
 
-        try:
-            result = json.loads(response.text)
-        except:
-            result = {
-                "interest_delta": 0,
-                "ai_followup": "Thank you for sharing that!",
-                "sentiment": "neutral"
-            }
+def _fallback_interest_assessment(answer):
+    text = re.sub(r"\s+", " ", str(answer or "").strip().lower())
 
-        return result
+    negative = [
+        r"\bnot interested\b",
+        r"\bno longer interested\b",
+        r"\bnot looking\b",
+        r"\bdecline\b",
+        r"\bdo not want\b"
+    ]
 
-    except Exception:
+    positive = [
+        r"\bvery interested\b",
+        r"\bkeen to proceed\b",
+        r"\binterested in the role\b",
+        r"\bopen to discussing\b",
+        r"\bexcited about\b"
+    ]
+
+    if any(re.search(pattern, text) for pattern in negative):
         return {
-            "interest_delta": 0,
-            "ai_followup": "Thank you for sharing that!",
-            "sentiment": "neutral"
+            "interest_delta": -10,
+            "sentiment": "negative",
+            "ai_followup": "Thank you for clarifying. Would you like to share any preferences?"
         }
 
-# ─────────────────────────────────────────
-# Simple interest score
-# ─────────────────────────────────────────
-def interest_score(answer):
-    ans = answer.lower()
+    if any(re.search(pattern, text) for pattern in positive):
+        return {
+            "interest_delta": 10,
+            "sentiment": "positive",
+            "ai_followup": "Thank you. What interests you most about this role?"
+        }
 
-    if any(w in ans for w in ["yes","sure","interested","open","excited","love"]):
+    return {
+        "interest_delta": 0,
+        "sentiment": "neutral",
+        "ai_followup": "Could you tell us a little more about your interest?"
+    }
+
+
+def ai_assess_interest(name, question, answer, history=None):
+    fallback = _fallback_interest_assessment(answer)
+
+    prompt = f"""
+Assess only the candidate's expressed interest.
+Consider the question, answer and conversation history.
+Do not infer interest from personal or demographic details.
+Do not make a hiring recommendation.
+
+Return only valid JSON:
+{{
+  "interest_delta": 0,
+  "sentiment": "neutral",
+  "ai_followup": "One neutral follow-up question"
+}}
+
+interest_delta must be -10, 0 or 10.
+sentiment must be positive, neutral or negative.
+
+Candidate: {name}
+Question: {question}
+Answer: {answer}
+History: {json.dumps(history or [])[:5000]}
+"""
+
+    try:
+        data = _parse_json(_generate(prompt))
+
+        delta = int(data.get("interest_delta", 0))
+
+        if delta not in (-10, 0, 10):
+            delta = fallback["interest_delta"]
+
+        sentiment = str(data.get("sentiment", "neutral")).lower()
+
+        if sentiment not in ("positive", "neutral", "negative"):
+            sentiment = fallback["sentiment"]
+
+        return {
+            "interest_delta": delta,
+            "sentiment": sentiment,
+            "ai_followup": str(data.get("ai_followup") or fallback["ai_followup"])
+        }
+
+    except Exception:
+        return fallback
+
+
+def interest_score(answer):
+    assessment = _fallback_interest_assessment(answer)
+
+    if assessment["sentiment"] == "positive":
         return 75
-    elif any(w in ans for w in ["no","not","busy"]):
+
+    if assessment["sentiment"] == "negative":
         return 20
-    else:
-        return 50
+
+    return None
