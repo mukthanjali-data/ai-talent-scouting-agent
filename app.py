@@ -1,486 +1,976 @@
-import streamlit as st
+
+import csv
+import io
 import json
-import docx
-from PyPDF2 import PdfReader
+import os
+import hashlib
+
+import streamlit as st
+from docx import Document
+from pypdf import PdfReader
+
 from brain import (
     analyze,
     analyze_candidate,
     extract_requirements,
     extract_candidate_profile,
-    interest_score,
-    ai_assess_interest
+    ai_assess_interest,
 )
-st.set_page_config(page_title="TalentAI Scout", layout="wide", page_icon="🤖")
 
-# ─────────────────────────────────────────
-# CSS
-# ─────────────────────────────────────────
+# --------------------------------------------------
+# PAGE CONFIGURATION
+# --------------------------------------------------
+
+st.set_page_config(
+    page_title="TalentAI Scout",
+    layout="wide",
+    page_icon="🤖",
+)
+
 st.markdown("""
 <style>
-
-/* ───────────── EVALUATE BUTTON (SPECIAL STYLE) ───────────── */
+.stApp {
+    background-color: #0f172a;
+}
+section[data-testid="stSidebar"] {
+    background-color: #1e293b;
+}
+div[data-testid="stMetric"] {
+    background-color: #1e293b;
+    padding: 14px;
+    border-radius: 10px;
+}
 button[kind="primary"] {
-    background: linear-gradient(135deg, #6366f1, #4f46e5) !important;
-    color: white !important;
-    border-radius: 12px !important;
-    font-weight: 600;
-    border: none;
-}
-
-button[kind="primary"]:hover {
-    background: linear-gradient(135deg, #4f46e5, #4338ca) !important;
-    box-shadow: 0 8px 20px rgba(79,70,229,0.4);
-}
-
-
-/* ───────────── FILE UPLOADER TEXT FIX ───────────── */
-div[data-testid="stFileUploader"] * {
+    background: #4f46e5 !important;
     color: white !important;
 }
-
-/* Upload button inside uploader */
-div[data-testid="stFileUploader"] button {
-    background: #1e293b !important;
-    color: white !important;
-    border: 1px solid #334155 !important;
-}
-
-/* Small helper text (200MB...) */
-div[data-testid="stFileUploader"] small {
-    color: #cbd5f5 !important;
-}
-
-
-/* ───────────── TEXTAREA BORDER IMPROVEMENT ───────────── */
-textarea {
-    border: 2px solid #cbd5e1 !important;
-}
-
-textarea:focus {
-    border: 2px solid #6366f1 !important;
-}
-
 </style>
 """, unsafe_allow_html=True)
 
-# ─────────────────────────────────────────
-# Session State
-# ─────────────────────────────────────────
-for k, v in {
-    "results":         None,
-    "jd_cache":        "",
-    "req_skills":      None,
-    "req_exp":         None,
-    "req_role":        None,
-    "chat_step":       {},
-    "chat_history":    {},
+
+# --------------------------------------------------
+# SESSION STATE
+# --------------------------------------------------
+
+DEFAULTS = {
+    "results": [],
+    "jd_cache": "",
+    "req_skills": [],
+    "req_exp": (None, None),
+    "req_role": "",
+    "chat_step": {},
+    "chat_history": {},
     "interest_scores": {},
-    "active_chat":     None,
-    "eval_result":     None,
-    "eval_interest":   None,
-}.items():
-    if k not in st.session_state:
-        st.session_state[k] = v
+    "active_chat": None,
+    "eval_result": None,
+    "eval_interest": None,
+}
 
-# ─────────────────────────────────────────
-# File Reader
-# ─────────────────────────────────────────
-def read_file(file):
-    if file is None:
+for key, value in DEFAULTS.items():
+    if key not in st.session_state:
+        st.session_state[key] = value
+
+
+# --------------------------------------------------
+# HELPER FUNCTIONS
+# --------------------------------------------------
+
+def display_value(value):
+    if value is None or value == "":
+        return "Not provided"
+    return str(value)
+
+
+def display_experience(value):
+    if value is None:
+        return "Not provided"
+    return f"{value:g} years"
+
+
+def read_file(uploaded_file):
+    """Extract text from PDF, DOCX or TXT files."""
+
+    if uploaded_file is None:
         return ""
+
+    extension = os.path.splitext(uploaded_file.name)[1].lower()
+
     try:
-        if file.name.endswith(".pdf"):
-            reader = PdfReader(file)
-            return " ".join([p.extract_text() or "" for p in reader.pages])
-        elif file.name.endswith(".docx"):
-            d = docx.Document(file)
-            return " ".join([p.text for p in d.paragraphs])
-        elif file.name.endswith(".txt"):
-            return file.read().decode()
-    except Exception:
-        pass
-    return ""
+        uploaded_file.seek(0)
 
-# ─────────────────────────────────────────
-# Header
-# ─────────────────────────────────────────
-st.markdown("# 🤖 TalentAI Scout")
-st.caption("AI-powered intelligent hiring system")
-st.markdown(
-    '<p style="color:#94a3b8;font-size:14px;">'
-    '📄 JD → 🧠 AI Parsing → 🎯 Matching → 💬 Chat → 📊 Interest → 🏆 Ranking'
-    '</p>', unsafe_allow_html=True
+        if extension == ".pdf":
+            reader = PdfReader(uploaded_file)
+            return "\n".join(
+                page.extract_text() or ""
+                for page in reader.pages
+            )
+
+        if extension == ".docx":
+            document = Document(uploaded_file)
+            paragraphs = [p.text for p in document.paragraphs]
+
+            for table in document.tables:
+                for row in table.rows:
+                    paragraphs.append(
+                        " | ".join(cell.text for cell in row.cells)
+                    )
+
+            return "\n".join(paragraphs)
+
+        if extension == ".txt":
+            return uploaded_file.read().decode(
+                "utf-8",
+                errors="replace"
+            )
+
+        return ""
+
+    except Exception as error:
+        st.warning(
+            f"Could not read {uploaded_file.name}: {error}"
+        )
+        return ""
+
+
+def make_candidate_id(candidate, index):
+    """Create a unique identifier, even for duplicate names."""
+
+    original = candidate.get("candidate_id")
+
+    if original:
+        return str(original)
+
+    identity = (
+        f"{candidate.get('name', 'Candidate')}-"
+        f"{candidate.get('source_file', 'demo')}-"
+        f"{index}"
+    )
+
+    return hashlib.sha256(
+        identity.encode("utf-8")
+    ).hexdigest()[:16]
+
+
+def load_demo_candidates():
+    """Load the synthetic demonstration dataset."""
+
+    path = "candidates.json"
+
+    if not os.path.exists(path):
+        raise FileNotFoundError(
+            "candidates.json was not found in the repository."
+        )
+
+    with open(path, "r", encoding="utf-8") as file:
+        data = json.load(file)
+
+    if isinstance(data, dict):
+        data = data.get("candidates", [])
+
+    if not isinstance(data, list):
+        raise ValueError(
+            "candidates.json must contain a list of candidates."
+        )
+
+    return data
+
+
+def format_experience_range(exp_range):
+    minimum, maximum = exp_range
+
+    if minimum is None and maximum is None:
+        return "Not specified"
+
+    if minimum is None:
+        return f"Up to {maximum:g} years"
+
+    if maximum is None:
+        return f"{minimum:g}+ years"
+
+    if minimum == maximum:
+        return f"{minimum:g} years"
+
+    return f"{minimum:g}–{maximum:g} years"
+
+
+def reset_chat_state():
+    st.session_state.chat_step = {}
+    st.session_state.chat_history = {}
+    st.session_state.interest_scores = {}
+    st.session_state.active_chat = None
+
+
+def build_csv(results):
+    output = io.StringIO()
+
+    fields = [
+        "rank",
+        "name",
+        "match_score",
+        "interest_score",
+        "experience",
+        "location",
+        "notice_period",
+        "expected_ctc",
+        "matched_skills",
+        "missing_skills",
+        "recruiter_note",
+    ]
+
+    writer = csv.DictWriter(
+        output,
+        fieldnames=fields
+    )
+
+    writer.writeheader()
+
+    for rank, candidate in enumerate(results, 1):
+        writer.writerow({
+            "rank": rank,
+            "name": candidate["name"],
+            "match_score": candidate["match_score"],
+            "interest_score": (
+                candidate["interest_score"]
+                if candidate["interest_score"] is not None
+                else "Not assessed"
+            ),
+            "experience": display_value(candidate["experience"]),
+            "location": display_value(candidate["location"]),
+            "notice_period": display_value(candidate["notice_period"]),
+            "expected_ctc": display_value(candidate["expected_ctc"]),
+            "matched_skills": ", ".join(candidate["matched"]),
+            "missing_skills": ", ".join(candidate["missing"]),
+            "recruiter_note": candidate["note"],
+        })
+
+    return output.getvalue()
+
+
+# --------------------------------------------------
+# HEADER
+# --------------------------------------------------
+
+st.title("🤖 TalentAI Scout")
+
+st.caption(
+    "AI-powered intelligent hiring and candidate matching system"
 )
-st.markdown("---")
 
-tab1, tab2 = st.tabs(["🔍 Find & Rank Candidates", "🎯 Evaluate Single Candidate"])
+st.markdown(
+    "📄 Job Description → 🧠 AI Parsing → "
+    "🎯 Job Matching → 💬 Candidate Engagement → 📊 Interest Assessment"
+)
 
-# ══════════════════════════════════════════
-# TAB 1
-# ══════════════════════════════════════════
+st.info(
+    "Candidate rankings are based only on job-match scores. "
+    "Interest is assessed separately after candidate responses. "
+    "All AI results require human recruiter review."
+)
+
+st.divider()
+
+tab1, tab2 = st.tabs([
+    "🔍 Find & Rank Candidates",
+    "🎯 Evaluate Single Candidate"
+])
+
+
+# ==================================================
+# TAB 1 — MULTIPLE CANDIDATE SCREENING
+# ==================================================
+
 with tab1:
 
-    # ── CHAT VIEW (full page, no expanders) ──
     if st.session_state.active_chat:
-        name = st.session_state.active_chat
-        cand = next((r for r in (st.session_state.results or []) if r["name"] == name), None)
 
-        if cand:
-            st.markdown(f"## 💬 Engaging: {name}")
-            st.markdown(
-                f"🎯 Match: **{cand['match_score']}%** &nbsp;|&nbsp; "
-                f"📅 Exp: **{cand['experience']} yrs** &nbsp;|&nbsp; "
-                f"📍 {cand['location']} &nbsp;|&nbsp; "
-                f"💰 {cand['expected_ctc']}",
-                unsafe_allow_html=True
-            )
-            st.markdown("---")
+        candidate_id = st.session_state.active_chat
 
-            questions = [
-                "Are you currently open to exploring new opportunities?",
-                "Would you be open to relocating for this role?",
-                "What is your current CTC and expected package?",
-                "What is your notice period / earliest joining date?",
-                "What excites you most about this kind of role?"
-            ]
+        candidate = next(
+            (
+                item for item in st.session_state.results
+                if item["candidate_id"] == candidate_id
+            ),
+            None
+        )
 
-            if name not in st.session_state.chat_step:
-                st.session_state.chat_step[name]    = 0
-            if name not in st.session_state.chat_history:
-                st.session_state.chat_history[name] = []
-            if name not in st.session_state.interest_scores:
-                st.session_state.interest_scores[name] = 50
+        if candidate is None:
+            st.session_state.active_chat = None
+            st.rerun()
 
-            # Show history
-            for msg in st.session_state.chat_history[name]:
-                css = "chat-ai" if msg["role"] == "ai" else "chat-user"
-                lbl = "🤖 Recruiter" if msg["role"] == "ai" else f"👤 {name}"
-                st.markdown(f'<div class="{css}"><b>{lbl}:</b> {msg["text"]}</div>', unsafe_allow_html=True)
+        st.subheader(
+            f"💬 Candidate Engagement: {candidate['name']}"
+        )
 
-            step = st.session_state.chat_step[name]
+        st.write(
+            f"Job Match: {candidate['match_score']}% | "
+            f"Experience: {display_experience(candidate['experience'])} | "
+            f"Location: {display_value(candidate['location'])}"
+        )
 
-            if step < len(questions):
-                q = questions[step]
-                st.markdown(f'<div class="chat-ai">🤖 <b>Recruiter:</b> {q}</div>', unsafe_allow_html=True)
-                st.markdown("")
+        st.divider()
 
-                # ✅ Use st.form so Enter key submits
-                with st.form(key=f"chat_form_{name}_{step}", clear_on_submit=True):
-                    ans = st.text_input(
-                        f"Q{step+1}/{len(questions)} — Type response:",
-                        placeholder="Type here and press Enter or click Send..."
-                    )
-                    c1, c2 = st.columns([1, 3])
-                    with c1:
-                        submitted = st.form_submit_button("Send ➤")
-                    with c2:
-                        back = st.form_submit_button("⬅️ Back to Results")
+        questions = [
+            "Are you currently open to exploring new opportunities?",
+            "Would you be open to relocating for this role?",
+            "What is your current CTC and expected package?",
+            "What is your notice period or earliest joining date?",
+            "What interests you most about this role?",
+        ]
 
-                if back:
-                    st.session_state.active_chat = None
-                    st.rerun()
+        step = st.session_state.chat_step.get(candidate_id, 0)
 
-                if submitted and ans.strip():
-                    result   = ai_assess_interest(name, q, ans, st.session_state.chat_history[name])
-                    delta    = result.get("interest_delta", 0)
-                    followup = result.get("ai_followup", "Thank you!")
-                    new_score = max(0, min(100, st.session_state.interest_scores[name] + delta))
-                    st.session_state.interest_scores[name] = new_score
-                    st.session_state.chat_history[name].append({"role": "ai",   "text": q})
-                    st.session_state.chat_history[name].append({"role": "user", "text": ans})
-                    st.session_state.chat_history[name].append({"role": "ai",   "text": followup})
-                    st.session_state.chat_step[name] += 1
-                    for r in st.session_state.results:
-                        if r["name"] == name:
-                            r["interest_score"] = new_score
-                            r["final_score"]    = round(0.65 * r["match_score"] + 0.35 * new_score, 2)
-                            break
-                    st.rerun()
+        history = st.session_state.chat_history.get(
+            candidate_id, []
+        )
 
-                elif submitted and not ans.strip():
-                    st.warning("Please type a response first.")
-
+        for message in history:
+            if message["role"] == "user":
+                st.chat_message("user").write(message["text"])
             else:
-                # Chat complete
-                score = st.session_state.interest_scores[name]
-                if score >= 75:
-                    vt, bg, bd = "🔥 Highly Interested — Fast-track!", "#052e16", "#16a34a"
-                elif score >= 50:
-                    vt, bg, bd = "✅ Moderately Interested — Follow up", "#1c1917", "#d97706"
-                else:
-                    vt, bg, bd = "❌ Low Interest — Consider others",   "#1f1215", "#dc2626"
+                st.chat_message("assistant").write(message["text"])
 
-                st.success("✅ Engagement complete!")
-                st.markdown(
-                    f'<div class="verdict-box" style="background:{bg};border-left:5px solid {bd};">'
-                    f'Interest Score: <b>{score}%</b><br>{vt}</div>',
-                    unsafe_allow_html=True
+        if step < len(questions):
+
+            question = questions[step]
+
+            st.chat_message("assistant").write(
+                f"Question {step + 1}/{len(questions)}: {question}"
+            )
+
+            with st.form(
+                key=f"chat_form_{candidate_id}_{step}",
+                clear_on_submit=True
+            ):
+
+                answer = st.text_input(
+                    "Candidate response",
+                    placeholder="Type the candidate's response..."
                 )
-                for r in st.session_state.results:
-                    if r["name"] == name:
-                        r["interest_score"] = score
-                        r["final_score"]    = round(0.65 * r["match_score"] + 0.35 * score, 2)
-                        break
-                st.markdown("")
-                if st.button("⬅️ Back to Results", key="back_done"):
-                    st.session_state.active_chat = None
+
+                send = st.form_submit_button(
+                    "Send response",
+                    type="primary"
+                )
+
+            if send:
+
+                if not answer.strip():
+                    st.warning("Please enter a response.")
+                else:
+
+                    with st.spinner("Assessing candidate response..."):
+
+                        assessment = ai_assess_interest(
+                            candidate["name"],
+                            question,
+                            answer,
+                            history
+                        )
+
+                    # Start the interest score only after
+                    # the first actual candidate response.
+                    previous_score = st.session_state.interest_scores.get(
+                        candidate_id, 50
+                    )
+
+                    delta = assessment.get("interest_delta", 0)
+
+                    new_score = max(
+                        0,
+                        min(100, previous_score + delta)
+                    )
+
+                    st.session_state.interest_scores[
+                        candidate_id
+                    ] = new_score
+
+                    history.append({
+                        "role": "user",
+                        "text": f"{question}\n{answer}"
+                    })
+
+                    history.append({
+                        "role": "assistant",
+                        "text": assessment.get(
+                            "ai_followup",
+                            "Thank you for sharing."
+                        )
+                    })
+
+                    st.session_state.chat_history[
+                        candidate_id
+                    ] = history
+
+                    st.session_state.chat_step[
+                        candidate_id
+                    ] = step + 1
+
+                    for item in st.session_state.results:
+                        if item["candidate_id"] == candidate_id:
+                            item["interest_score"] = new_score
+                            break
+
                     st.rerun()
+
+        else:
+
+            score = st.session_state.interest_scores.get(
+                candidate_id
+            )
+
+            st.success("Candidate engagement completed.")
+
+            if score is not None:
+                st.metric("Separate Interest Assessment", f"{score}%")
+
+            st.caption(
+                "This assessment does not change the job-match ranking."
+            )
+
+        if st.button(
+            "⬅️ Back to Candidate Results",
+            key="back_to_results"
+        ):
+            st.session_state.active_chat = None
+            st.rerun()
 
     else:
-        # ── NORMAL VIEW ──
 
         col1, col2 = st.columns([2, 1])
 
         with col1:
+
             st.subheader("📄 Job Description")
+
             jd_file = st.file_uploader(
                 "Upload JD (PDF / DOCX / TXT)",
-                ["pdf", "docx", "txt"],
+                type=["pdf", "docx", "txt"],
                 key="jd_upload"
             )
+
             jd_text = st.text_area(
-                "Or paste JD here",
+                "Or paste the job description",
                 height=180,
                 key="jd_paste",
-                placeholder="e.g. Looking for a Sales Executive with 3+ years in B2B sales, CRM, lead generation..."
+                placeholder="Paste the complete job description here..."
             )
+
             jd = read_file(jd_file) if jd_file else jd_text
 
-            st.markdown("### 📋 Upload Candidate Resumes")
+            st.subheader("📋 Candidate Resumes")
+
             resume_files = st.file_uploader(
-                "Upload multiple candidate resumes (PDF / DOCX / TXT)",
+                "Upload multiple resumes",
                 type=["pdf", "docx", "txt"],
                 accept_multiple_files=True,
                 key="bulk_resume_upload"
             )
 
         with col2:
+
             st.subheader("⚙️ Settings")
-            top_n = st.slider("Top N candidates", 3, 20, 10)
-            min_score = st.slider("Min Match Score (%)", 0, 70, 0)
-            st.markdown(
-                '<p style="color:#64748b;font-size:13px;">💡 Upload PDF/DOCX or paste JD text</p>',
-                unsafe_allow_html=True
+
+            top_n = st.slider(
+                "Top N candidates",
+                min_value=3,
+                max_value=20,
+                value=10
             )
 
-        if st.button("🔍 Find & Rank Candidates", key="find_btn"):
-            if not jd.strip():
-                st.warning("⚠️ Please provide a Job Description first!")
+            min_score = st.slider(
+                "Minimum job-match score",
+                min_value=0,
+                max_value=100,
+                value=0
+            )
+
+            st.caption(
+                "If no resumes are uploaded, synthetic demo candidates "
+                "from candidates.json will be used."
+            )
+
+        if st.button(
+            "🔍 Find & Rank Candidates",
+            type="primary",
+            key="find_btn"
+        ):
+
+            if not jd or not jd.strip():
+                st.warning("Please provide a job description.")
+
             else:
-                with st.spinner("🧠 AI parsing JD and scoring candidates..."):
-                    req_skills, req_exp, req_role = extract_requirements(jd)
-                    st.session_state.req_skills = req_skills
-                    st.session_state.req_exp = req_exp
-                    st.session_state.req_role = req_role
-                    st.session_state.jd_cache = jd
 
-                    st.markdown(
-                        f'<div class="jd-parsed">✅ <b>JD Parsed</b> — '
-                        f'Role: <b>{req_role}</b> | '
-                        f'Exp: <b>{req_exp[0]}–{req_exp[1]} yrs</b> | '
-                        f'Skills: <b>{", ".join(req_skills)}</b></div>',
-                        unsafe_allow_html=True
-                    )
+                try:
 
-                    if resume_files:
-                        candidates = []
+                    with st.spinner(
+                        "Parsing job description and evaluating candidates..."
+                    ):
 
-                        for file in resume_files:
-                            resume_text = read_file(file)
+                        req_skills, req_exp, req_role = (
+                            extract_requirements(jd)
+                        )
 
-                            if not resume_text.strip():
-                                st.warning(f"Could not extract text from {file.name}. Skipping this file.")
-                                continue
+                        st.session_state.req_skills = req_skills
+                        st.session_state.req_exp = req_exp
+                        st.session_state.req_role = req_role
+                        st.session_state.jd_cache = jd
 
-                            candidate = extract_candidate_profile(resume_text, file.name)
-                            candidate["source_file"] = file.name
+                        if resume_files:
 
-                            if not candidate["skills"]:
-                                st.warning(f"No skills could be extracted from {file.name}. Skipping this file.")
-                                continue
+                            candidates = []
 
-                            candidates.append(candidate)
+                            for file in resume_files:
+
+                                resume_text = read_file(file)
+
+                                if not resume_text.strip():
+                                    st.warning(
+                                        f"No readable text found in {file.name}. "
+                                        "The file was skipped."
+                                    )
+                                    continue
+
+                                profile = extract_candidate_profile(
+                                    resume_text,
+                                    file.name
+                                )
+
+                                profile["source_file"] = file.name
+
+                                if (
+                                    not profile.get("skills")
+                                    and profile.get("experience") is None
+                                ):
+                                    st.warning(
+                                        f"Insufficient candidate information "
+                                        f"extracted from {file.name}."
+                                    )
+
+                                candidates.append(profile)
+
+                        else:
+                            candidates = load_demo_candidates()
 
                         if not candidates:
-                            st.error("No valid candidate resumes could be processed.")
+                            st.error("No candidates were available.")
                             st.stop()
 
-                    else:
-                        with open("candidates.json") as f:
-                            candidates = json.load(f)
+                        results = []
+                        progress = st.progress(0)
 
-                    results = []
-                    prog = st.progress(0)
+                        for index, candidate in enumerate(candidates):
 
-                    for i, c in enumerate(candidates):
-                        res = analyze_candidate(c, req_skills, req_exp, req_role)
-                        interest = st.session_state.interest_scores.get(c["name"], 50)
-                        final = round(0.65 * res["match_score"] + 0.35 * interest, 2)
+                            candidate = dict(candidate)
 
-                        results.append({
-                            "name": c["name"],
-                            "experience": c["experience"],
-                            "location": c.get("location", "N/A"),
-                            "notice_period": c.get("notice_period", "N/A"),
-                            "expected_ctc": c.get("expected_ctc", "N/A"),
-                            "match_score": res["match_score"],
-                            "interest_score": interest,
-                            "final_score": final,
-                            "matched": res["matched"],
-                            "missing": res["missing"],
-                            "note": res["recruiter_note"]
-                        })
+                            candidate_id = make_candidate_id(
+                                candidate,
+                                index
+                            )
 
-                        prog.progress((i + 1) / len(candidates))
+                            evaluation = analyze_candidate(
+                                candidate,
+                                req_skills,
+                                req_exp,
+                                req_role
+                            )
 
-                    st.session_state.results = sorted(
-                        results,
-                        key=lambda x: x["final_score"],
-                        reverse=True
+                            results.append({
+                                "candidate_id": candidate_id,
+                                "name": candidate.get(
+                                    "name", "Candidate"
+                                ),
+                                "experience": candidate.get(
+                                    "experience"
+                                ),
+                                "location": candidate.get(
+                                    "location", "Not provided"
+                                ),
+                                "notice_period": candidate.get(
+                                    "notice_period", "Not provided"
+                                ),
+                                "expected_ctc": candidate.get(
+                                    "expected_ctc", "Not provided"
+                                ),
+                                "match_score": evaluation["match_score"],
+                                "interest_score": None,
+                                "matched": evaluation["matched"],
+                                "missing": evaluation["missing"],
+                                "score_breakdown": evaluation.get(
+                                    "score_breakdown", {}
+                                ),
+                                "note": evaluation["recruiter_note"],
+                            })
+
+                            progress.progress(
+                                (index + 1) / len(candidates)
+                            )
+
+                        # Ranking uses ONLY the job-match score.
+                        results.sort(
+                            key=lambda item: item["match_score"],
+                            reverse=True
+                        )
+
+                        st.session_state.results = results
+
+                        reset_chat_state()
+
+                        progress.empty()
+
+                    st.success(
+                        f"Successfully evaluated {len(results)} candidates."
                     )
-                    st.session_state.chat_step = {}
-                    st.session_state.chat_history = {}
-                    st.session_state.interest_scores = {}
-                    st.session_state.active_chat = None
-                    prog.empty()
 
-                st.success(f"✅ Ranked {len(results)} candidates!")
+                    st.rerun()
 
-        # ── Results ──
+                except Exception as error:
+
+                    st.error(
+                        f"Candidate evaluation failed: {error}"
+                    )
+
+        # --------------------------------------------------
+        # RESULTS
+        # --------------------------------------------------
+
         if st.session_state.results:
-            filtered = [r for r in st.session_state.results if r["match_score"] >= min_score][:top_n]
 
-            st.markdown("---")
-            st.subheader(f"🏆 Ranked Shortlist ({len(filtered)} shown)")
+            results = st.session_state.results
 
-            m1, m2, m3, m4 = st.columns(4)
-            m1.metric("Total Analyzed", len(st.session_state.results))
-            m2.metric("Top Match",      f"{filtered[0]['match_score']}%" if filtered else "N/A")
-            avg = round(sum(r["match_score"] for r in filtered) / len(filtered), 1) if filtered else 0
-            m3.metric("Avg Match",      f"{avg}%")
-            m4.metric(">70% Match",     sum(1 for r in filtered if r["match_score"] > 70))
-            st.markdown("")
+            filtered = [
+                item for item in results
+                if item["match_score"] >= min_score
+            ][:top_n]
 
-            for rank, r in enumerate(filtered, 1):
-                medal = "🥇" if rank == 1 else "🥈" if rank == 2 else "🥉" if rank == 3 else f"#{rank}"
-                i_done = st.session_state.chat_step.get(r["name"], 0)
-                chat_label = f"✅ Chat Done ({r['interest_score']}%)" if i_done >= 5 else f"💬 Chat with {r['name']}"
+            st.divider()
 
-                with st.expander(f"{medal} {r['name']}  |  Final: {r['final_score']}%  |  Match: {r['match_score']}%  |  Interest: {r['interest_score']}%"):
-                    c1, c2, c3 = st.columns(3)
-                    c1.metric("🎯 Match Score",    f"{r['match_score']}%")
-                    c2.metric("💡 Interest Score", f"{r['interest_score']}%")
-                    c3.metric("🏆 Final Score",    f"{r['final_score']}%")
+            st.subheader(
+                f"🏆 Candidate Shortlist ({len(filtered)} shown)"
+            )
 
-                    st.markdown(f"**🧠 Recruiter Insight:** {r['note']}")
-                    st.markdown(
-                        f"📅 **Exp:** {r['experience']} yrs &nbsp;|&nbsp; "
-                        f"📍 **Location:** {r['location']} &nbsp;|&nbsp; "
-                        f"⏱ **Notice:** {r['notice_period']} &nbsp;|&nbsp; "
-                        f"💰 **CTC:** {r['expected_ctc']}",
-                        unsafe_allow_html=True
+            c1, c2, c3, c4 = st.columns(4)
+
+            c1.metric("Total Analyzed", len(results))
+
+            c2.metric(
+                "Highest Match",
+                f"{results[0]['match_score']}%"
+            )
+
+            average = (
+                sum(item["match_score"] for item in filtered)
+                / len(filtered)
+                if filtered else 0
+            )
+
+            c3.metric("Average Match", f"{average:.1f}%")
+
+            c4.metric(
+                "Above 70% Match",
+                sum(
+                    1 for item in filtered
+                    if item["match_score"] > 70
+                )
+            )
+
+            st.download_button(
+                "⬇️ Download Results as CSV",
+                data=build_csv(filtered),
+                file_name="talentai_candidate_results.csv",
+                mime="text/csv"
+            )
+
+            if not filtered:
+                st.info(
+                    "No candidates meet the selected minimum score."
+                )
+
+            for rank, item in enumerate(filtered, 1):
+
+                medal = (
+                    "🥇" if rank == 1
+                    else "🥈" if rank == 2
+                    else "🥉" if rank == 3
+                    else f"#{rank}"
+                )
+
+                interest = (
+                    f"{item['interest_score']}%"
+                    if item["interest_score"] is not None
+                    else "Not assessed"
+                )
+
+                with st.expander(
+                    f"{medal} {item['name']} | "
+                    f"Match: {item['match_score']}% | "
+                    f"Interest: {interest}"
+                ):
+
+                    a, b, c = st.columns(3)
+
+                    a.metric(
+                        "🎯 Job Match",
+                        f"{item['match_score']}%"
                     )
 
-                    sc1, sc2 = st.columns(2)
-                    with sc1:
-                        st.markdown("**✅ Matched Skills:**")
-                        b = " ".join([f'<span class="badge">{s}</span>' for s in r["matched"]])
-                        st.markdown(b or "<span class='badge-neutral'>None</span>", unsafe_allow_html=True)
-                    with sc2:
-                        st.markdown("**❌ Missing Skills:**")
-                        b = " ".join([f'<span class="badge badge-missing">{s}</span>' for s in r["missing"]])
-                        st.markdown(b or "🎉 All matched!", unsafe_allow_html=True)
+                    b.metric(
+                        "💡 Interest",
+                        interest
+                    )
 
-                    st.markdown("")
-                    if st.button(chat_label, key=f"chat_btn_{r['name']}"):
-                        st.session_state.active_chat = r["name"]
+                    c.metric(
+                        "📅 Experience",
+                        display_experience(item["experience"])
+                    )
+
+                    st.write("**Recruiter Insight**")
+                    st.write(item["note"])
+
+                    st.write(
+                        "**Location:**",
+                        display_value(item["location"])
+                    )
+
+                    st.write(
+                        "**Notice Period:**",
+                        display_value(item["notice_period"])
+                    )
+
+                    st.write(
+                        "**Expected CTC:**",
+                        display_value(item["expected_ctc"])
+                    )
+
+                    st.write("**Matched Skills**")
+                    st.write(
+                        ", ".join(item["matched"])
+                        if item["matched"]
+                        else "None identified"
+                    )
+
+                    st.write("**Skills to Verify / Missing**")
+                    st.write(
+                        ", ".join(item["missing"])
+                        if item["missing"]
+                        else "None identified"
+                    )
+
+                    st.write("**Score Breakdown**")
+
+                    breakdown = item["score_breakdown"]
+
+                    st.write(
+                        f"Skills: {breakdown.get('skills', 0)} points"
+                    )
+
+                    exp_points = breakdown.get("experience")
+
+                    st.write(
+                        "Experience: "
+                        + (
+                            f"{exp_points} points"
+                            if exp_points is not None
+                            else "Not available"
+                        )
+                    )
+
+                    if st.button(
+                        f"💬 Engage with {item['name']}",
+                        key=f"engage_{item['candidate_id']}"
+                    ):
+
+                        st.session_state.active_chat = (
+                            item["candidate_id"]
+                        )
+
                         st.rerun()
 
-# ══════════════════════════════════════════
-# TAB 2 — Evaluate Single Candidate
-# ══════════════════════════════════════════
+
+# ==================================================
+# TAB 2 — SINGLE CANDIDATE EVALUATION
+# ==================================================
+
 with tab2:
-    st.subheader("🎯 Evaluate a Single Candidate / Resume")
 
-    ecol1, ecol2 = st.columns(2)
-    with ecol1:
-        st.markdown("**📄 Job Description**")
-        jd2_file = st.file_uploader("Upload JD", ["pdf","docx","txt"], key="jd2_upload")
-        jd2_text = st.text_area("Or paste JD", height=160, key="jd2_paste",
-                                placeholder="Paste job description here...")
-        jd2 = read_file(jd2_file) if jd2_file else jd2_text
+    st.subheader("🎯 Evaluate a Single Candidate")
 
-    with ecol2:
-        st.markdown("**📋 Candidate Resume**")
-        res_file = st.file_uploader("Upload Resume", ["pdf","docx","txt"], key="res_upload")
-        res_text = st.text_area("Or paste Resume", height=160, key="res_paste",
-                                placeholder="Paste resume / candidate profile here...")
-        resume = read_file(res_file) if res_file else res_text
+    left, right = st.columns(2)
 
-    if st.button("🎯 Evaluate Now", key="eval_btn"):
-        if not jd2.strip() or not resume.strip():
-            st.warning("⚠️ Please provide both JD and Resume!")
-        else:
-            with st.spinner("🧠 AI evaluating candidate..."):
-                result = analyze(jd2, resume)
-                st.session_state.eval_result  = result
-                st.session_state.eval_interest = None
+    with left:
 
-    # Persistent result
-    if st.session_state.eval_result:
-        result = st.session_state.eval_result
-        st.success("✅ Evaluation Complete!")
+        st.write("**📄 Job Description**")
 
-        e1, e2 = st.columns(2)
-        e1.metric("🎯 Match Score",   f"{result['match_score']}%")
-        e2.metric("🎭 Role Detected", result.get("role", "Unknown"))
-
-        st.markdown(
-            f'<div class="eval-result">🧠 <b>Recruiter Insight:</b> {result["recruiter_note"]}</div>',
-            unsafe_allow_html=True
+        jd2_file = st.file_uploader(
+            "Upload job description",
+            type=["pdf", "docx", "txt"],
+            key="jd2_upload"
         )
 
-        ec1, ec2 = st.columns(2)
-        with ec1:
-            st.markdown("**✅ Matched Skills:**")
-            b = " ".join([f'<span class="badge">{s}</span>' for s in result["matched"]])
-            st.markdown(b or "<span class='badge-neutral'>None detected</span>", unsafe_allow_html=True)
-        with ec2:
-            st.markdown("**❌ Missing Skills:**")
-            b = " ".join([f'<span class="badge badge-missing">{s}</span>' for s in result["missing"]])
-            st.markdown(b or "🎉 All matched!", unsafe_allow_html=True)
+        jd2_text = st.text_area(
+            "Or paste job description",
+            height=180,
+            key="jd2_paste"
+        )
 
-        st.markdown("---")
-        st.markdown("**💬 Quick Interest Check**")
+        jd2 = read_file(jd2_file) if jd2_file else jd2_text
 
-        # ✅ Use form so Enter key works
-        with st.form("interest_form"):
-            quick_ans = st.text_input(
-                "Candidate response to: 'Are you open to this opportunity?'",
-                placeholder="Type candidate's response and press Enter..."
+    with right:
+
+        st.write("**📋 Candidate Resume**")
+
+        resume_file = st.file_uploader(
+            "Upload candidate resume",
+            type=["pdf", "docx", "txt"],
+            key="res_upload"
+        )
+
+        resume_text = st.text_area(
+            "Or paste resume",
+            height=180,
+            key="res_paste"
+        )
+
+        resume = (
+            read_file(resume_file)
+            if resume_file
+            else resume_text
+        )
+
+    if st.button(
+        "🎯 Evaluate Candidate",
+        type="primary",
+        key="eval_btn"
+    ):
+
+        if not jd2.strip() or not resume.strip():
+            st.warning(
+                "Please provide both the job description and resume."
             )
-            check = st.form_submit_button("📊 Check Interest")
 
-        if check and quick_ans.strip():
-            i     = interest_score(quick_ans)
-            final = round(0.65 * result["match_score"] + 0.35 * i, 2)
-            st.session_state.eval_interest = {"interest": i, "final": final}
+        else:
+
+            try:
+
+                with st.spinner("Evaluating candidate..."):
+
+                    result = analyze(jd2, resume)
+
+                    st.session_state.eval_result = result
+                    st.session_state.eval_interest = None
+
+            except Exception as error:
+
+                st.error(f"Evaluation failed: {error}")
+
+    if st.session_state.eval_result:
+
+        result = st.session_state.eval_result
+
+        st.divider()
+
+        st.success("Candidate evaluation completed.")
+
+        a, b = st.columns(2)
+
+        a.metric(
+            "🎯 Job Match Score",
+            f"{result['match_score']}%"
+        )
+
+        b.metric(
+            "Detected Role",
+            result.get("role", "Not identified")
+        )
+
+        st.write("**Recruiter Insight**")
+        st.write(result["recruiter_note"])
+
+        profile = result.get("candidate_profile", {})
+
+        st.write("**Candidate:**", profile.get("name", "Candidate"))
+
+        st.write(
+            "**Experience:**",
+            display_experience(profile.get("experience"))
+        )
+
+        st.write("**Matched Skills**")
+        st.write(", ".join(result["matched"]) or "None identified")
+
+        st.write("**Missing Skills**")
+        st.write(", ".join(result["missing"]) or "None identified")
+
+        st.divider()
+
+        st.subheader("💬 Separate Interest Assessment")
+
+        st.caption(
+            "Enter an actual candidate response. Interest does not "
+            "change the job-match score."
+        )
+
+        with st.form("single_interest_form"):
+
+            answer = st.text_input(
+                "Candidate response to: Are you open to this opportunity?"
+            )
+
+            submitted = st.form_submit_button(
+                "Assess Interest"
+            )
+
+        if submitted:
+
+            if not answer.strip():
+                st.warning("Please enter the candidate's response.")
+
+            else:
+
+                assessment = ai_assess_interest(
+                    profile.get("name", "Candidate"),
+                    "Are you open to this opportunity?",
+                    answer,
+                    []
+                )
+
+                st.session_state.eval_interest = assessment
 
         if st.session_state.eval_interest:
-            fi1, fi2 = st.columns(2)
-            fi1.metric("📊 Interest Score", f"{st.session_state.eval_interest['interest']}%")
-            fi2.metric("🏆 Final Score",    f"{st.session_state.eval_interest['final']}%")
 
-        st.markdown("")
-        if st.button("🔄 Clear & Start Over", key="clear_eval"):
-            st.session_state.eval_result  = None
+            assessment = st.session_state.eval_interest
+
+            st.write(
+                "**Interest assessment:**",
+                assessment.get("sentiment", "neutral").title()
+            )
+
+            st.write(
+                "**Follow-up:**",
+                assessment.get("ai_followup", "")
+            )
+
+            st.caption(
+                "This is a separate qualitative assessment, "
+                "not part of the match score."
+            )
+
+        if st.button(
+            "🔄 Clear Evaluation",
+            key="clear_eval"
+        ):
+
+            st.session_state.eval_result = None
             st.session_state.eval_interest = None
             st.rerun()
 
-# Footer
-st.markdown("---")
-st.markdown(
-    '<p style="color:#475569;text-align:center;font-size:13px;">'
-    'Built for Catalyst Hackathon by Mukthanjali Bonala | Powered by Google Gemini AI 🤖'
-    '</p>', unsafe_allow_html=True
+
+# --------------------------------------------------
+# FOOTER
+# --------------------------------------------------
+
+st.divider()
+
+st.caption(
+    "TalentAI Scout | Built for Catalyst Hackathon "
+    "by Mukthanjali Bonala | Powered by Google Gemini AI"
 )
