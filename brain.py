@@ -1,13 +1,16 @@
 
-"""TalentAI Scout — evidence-based candidate matching engine.
+"""TalentAI Scout — general-purpose, evidence-based matching engine.
 
-Features:
-- Gemini-powered extraction with deterministic fallbacks.
-- HR skills and competency extraction.
-- Evidence-based matched, partial and missing assessments.
-- Normalized job-match scoring.
-- Separate candidate-interest assessment.
-- Human recruiter review remains essential.
+Design:
+- Works across industries and job families.
+- Uses Gemini for contextual requirement and resume extraction.
+- Validates AI evidence against the original resume text.
+- Separates mandatory and preferred requirements.
+- Uses deterministic matching when Gemini is unavailable.
+- Scores job requirements and explicitly required experience separately.
+- Keeps candidate interest separate from job-match scoring.
+
+Human recruiter review remains essential.
 """
 
 import json
@@ -18,9 +21,10 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-# ==================================================
+
+# =========================================================
 # 1. GEMINI CONFIGURATION
-# ==================================================
+# =========================================================
 
 try:
     from google import genai
@@ -71,7 +75,6 @@ def _parse_json(raw):
     )
     raw = re.sub(r"\s*```$", "", raw)
 
-    # Handle JSON surrounded by explanatory text.
     start = raw.find("{")
     end = raw.rfind("}")
 
@@ -86,15 +89,39 @@ def _parse_json(raw):
     return data
 
 
+# =========================================================
+# 2. GENERAL TEXT UTILITIES
+# =========================================================
+
+def _normalise(value):
+    value = str(value or "").lower()
+    value = re.sub(r"[\u2010-\u2015]", "-", value)
+    value = re.sub(r"\s+", " ", value)
+    value = re.sub(r"[^a-z0-9+#./ -]", " ", value)
+    value = re.sub(r"\s+", " ", value)
+    return value.strip(" .,:;-/_")
+
+
+def _normalise_evidence(value):
+    """Normalize text for comparing evidence across PDF line breaks."""
+    value = str(value or "").lower()
+    value = re.sub(r"[\u2010-\u2015]", "-", value)
+    value = re.sub(r"\s+", " ", value)
+    return value.strip()
+
+
 def _safe_float(value):
     if value is None or isinstance(value, bool):
         return None
 
     try:
         number = float(value)
+
         if number < 0:
             return None
+
         return number
+
     except (TypeError, ValueError):
         return None
 
@@ -105,262 +132,183 @@ def _clean_text(value, default="Not provided"):
 
     value = str(value).strip()
 
-    if value.lower() in ("", "none", "null", "unknown", "n/a"):
+    if value.lower() in (
+        "",
+        "none",
+        "null",
+        "unknown",
+        "n/a",
+        "not available"
+    ):
         return default
 
     return value
 
 
-# ==================================================
-# 2. NORMALIZATION AND REQUIREMENT VOCABULARY
-# ==================================================
+def _contains_phrase(text, phrase):
+    text = _normalise_evidence(text)
+    phrase = _normalise_evidence(phrase)
 
-ALIASES = {
-    "microsoft excel": "excel",
-    "ms excel": "excel",
-    "microsoft word": "ms word",
-    "ms word": "ms word",
-    "microsoft office": "microsoft office",
-    "ms office": "microsoft office",
+    if not text or not phrase:
+        return False
 
-    "human resources": "hr",
-    "human resource": "hr",
-    "human resource management": "hr",
-    "hr management": "hr",
-
-    "recruiting": "recruitment",
-    "talent acquisition": "recruitment",
-    "candidate sourcing": "recruitment",
-
-    "human resources information system": "hris",
-    "human resource information system": "hris",
-    "hr information system": "hris",
-    "hris database management": "hris",
-
-    "record keeping": "recordkeeping",
-    "records management": "recordkeeping",
-    "employee records management": "recordkeeping",
-
-    "oral and written communication": "communication",
-    "verbal communication": "communication",
-    "written communication": "communication",
-
-    "employee orientation": "orientation",
-    "new employee orientation": "orientation",
-    "employee onboarding": "onboarding",
-
-    "training and development": "training",
-    "employee training": "training",
-
-    "employee benefits": "benefits",
-    "benefit administration": "benefits",
-
-    "employment laws": "employment law",
-    "labor law": "employment law",
-    "labour law": "employment law",
-
-    "data management": "data management",
-    "data entry": "data entry",
-
-    "report generation": "reporting",
-    "report preparation": "reporting",
-
-    "employee engagement initiatives": "employee engagement",
-    "employee relations management": "employee relations",
-
-    "interview coordination": "interview coordination",
-    "interview scheduling": "interview coordination",
-
-    "confidential handling of information": "confidentiality",
-    "handling confidential information": "confidentiality",
-
-    "problem-solving": "problem solving",
-}
-
-
-KNOWN_REQUIREMENTS = [
-    "advanced excel",
-    "microsoft office",
-    "employment law",
-    "employee relations",
-    "employee engagement",
-    "employee benefits",
-    "confidentiality",
-    "communication",
-    "recordkeeping",
-    "interview coordination",
-    "recruitment",
-    "orientation",
-    "onboarding",
-    "training",
-    "benefits",
-    "compensation",
-    "organization development",
-    "organizational development",
-    "hris",
-    "database management",
-    "data management",
-    "data entry",
-    "reporting",
-    "payroll",
-    "performance management",
-    "administration",
-    "compliance",
-    "employee support",
-    "safety",
-    "wellness",
-    "health reporting",
-    "documentation",
-    "excel",
-    "ms word",
-    "python",
-    "sql",
-    "power bi",
-    "tableau",
-    "project management",
-    "leadership",
-    "stakeholder management",
-    "customer service",
-    "problem solving",
-    "teamwork",
-    "time management",
-]
-
-
-def _normalise(value):
-    value = re.sub(
-        r"\s+",
-        " ",
-        str(value or "").strip().lower()
+    pattern = (
+        r"(?<![a-z0-9+#])"
+        + re.escape(phrase)
+        + r"(?![a-z0-9+#])"
     )
 
-    value = value.strip(" .,:;-/")
-
-    return ALIASES.get(value, value)
+    return bool(re.search(pattern, text))
 
 
 def _clean_list(values):
     if not isinstance(values, list):
         return []
 
-    result = []
+    output = []
     seen = set()
 
     for item in values:
         if isinstance(item, dict):
-            item = item.get("name") or item.get("requirement")
+            item = (
+                item.get("name")
+                or item.get("requirement")
+                or item.get("skill")
+            )
 
         value = _normalise(item)
 
         if value and value not in seen:
-            result.append(value)
+            output.append(value)
             seen.add(value)
+
+    return output
+
+
+def _extract_names(values):
+    """Accept either strings or structured requirement objects."""
+    result = []
+
+    if not isinstance(values, list):
+        return result
+
+    for item in values:
+        if isinstance(item, dict):
+            name = (
+                item.get("name")
+                or item.get("requirement")
+                or item.get("skill")
+            )
+        else:
+            name = item
+
+        name = _normalise(name)
+
+        if name and name not in result:
+            result.append(name)
 
     return result
 
 
-def _contains_phrase(text, phrase):
-    pattern = (
-        r"(?<![a-z0-9+#])"
-        + re.escape(phrase.lower())
-        + r"(?![a-z0-9+#])"
-    )
-    return bool(re.search(pattern, text.lower()))
-
-
-def _fallback_requirements(text):
-    """Extract known requirements actually mentioned in the JD."""
-
-    text = str(text or "").lower()
-    found = []
-
-    for requirement in sorted(
-        KNOWN_REQUIREMENTS,
-        key=len,
-        reverse=True
-    ):
-        if _contains_phrase(text, requirement):
-            found.append(_normalise(requirement))
-
-    # Keep only unique normalized requirements.
-    return _clean_list(found)
-
-
-# ==================================================
+# =========================================================
 # 3. EXPERIENCE EXTRACTION
-# ==================================================
+# =========================================================
 
 def _fallback_exp(text):
-    """Extract an explicit experience requirement or resume claim."""
+    """Find an explicitly stated experience requirement.
+
+    Avoid interpreting general statements such as
+    'the company has 10 years of experience' as a requirement.
+    """
 
     text = str(text or "").lower()
 
     patterns = [
-        r"(\d+(?:\.\d+)?)\s*(?:-|to)\s*(\d+(?:\.\d+)?)\s*years?",
-        r"(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*yrs?",
+        r"(?:minimum|min\.?|at least|required|requires)"
+        r"[^.\n]{0,70}?(\d+(?:\.\d+)?)\s*\+?\s*years?"
+        r"(?:\s+of)?\s+experience",
+
+        r"(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)"
+        r"\s*years?\s+(?:of\s+)?experience",
+
+        r"(\d+(?:\.\d+)?)\s*\+?\s*years?"
+        r"\s+(?:of\s+)?experience\s+(?:required|needed|preferred)",
     ]
 
     for pattern in patterns:
         match = re.search(pattern, text)
 
         if match:
-            first = float(match.group(1))
-            second = float(match.group(2))
-            return min(first, second), max(first, second)
+            if len(match.groups()) == 2:
+                first = float(match.group(1))
+                second = float(match.group(2))
+                return min(first, second), max(first, second)
 
-    single_patterns = [
-        r"(\d+(?:\.\d+)?)\s*\+?\s*years?\s+of\s+experience",
-        r"experience\s+of\s+(\d+(?:\.\d+)?)\s*\+?\s*years?",
-        r"(\d+(?:\.\d+)?)\s*\+?\s*years?\s+experience",
-        r"(\d+(?:\.\d+)?)\s*\+?\s*yrs?\s+experience",
-    ]
-
-    for pattern in single_patterns:
-        match = re.search(pattern, text)
-
-        if match:
             years = float(match.group(1))
-            return years, years
+            return years, None
 
     return None, None
 
 
 def _candidate_experience(text):
-    minimum, maximum = _fallback_exp(text)
+    """Conservative fallback for total experience stated in a resume."""
 
-    if minimum is None:
+    text = str(text or "").lower()
+
+    patterns = [
+        r"(\d+(?:\.\d+)?)\s*\+?\s*years?"
+        r"\s+of\s+professional\s+experience",
+
+        r"(\d+(?:\.\d+)?)\s*\+?\s*years?"
+        r"\s+of\s+work\s+experience",
+
+        r"total\s+(?:professional\s+)?experience"
+        r"[^.\n]{0,30}?(\d+(?:\.\d+)?)\s*years?",
+    ]
+
+    for pattern in patterns:
+        match = re.search(pattern, text)
+
+        if match:
+            return float(match.group(1))
+
+    return None
+
+
+def _experience_points(candidate_exp, exp_range):
+    """Return up to 30 points when the JD specifies experience."""
+
+    minimum, maximum = exp_range or (None, None)
+    years = _safe_float(candidate_exp)
+
+    if minimum is None and maximum is None:
         return None
 
-    return minimum
+    # Unknown experience receives zero rather than being assumed.
+    if years is None:
+        return 0.0
+
+    if minimum is None:
+        minimum = 0
+
+    if maximum is not None and maximum > minimum:
+        if years < minimum:
+            return round(30.0 * years / minimum, 2) if minimum else 30.0
+
+        if years <= maximum:
+            return 30.0
+
+        return 30.0
+
+    if minimum <= 0:
+        return 30.0
+
+    return round(min(30.0, 30.0 * years / minimum), 2)
 
 
-# ==================================================
+# =========================================================
 # 4. JOB ROLE EXTRACTION
-# ==================================================
-
-ROLE_KEYWORDS = [
-    ("Human Resources Assistant", [
-        "human resources assistant",
-        "human resource assistant",
-        "hr assistant"
-    ]),
-    ("HR Executive", ["hr executive", "human resource executive"]),
-    ("HR Manager", ["hr manager", "human resources manager"]),
-    ("Recruiter", ["recruiter", "talent acquisition specialist"]),
-    ("Recruitment Coordinator", ["recruitment coordinator"]),
-    ("Data Analyst", ["data analyst", "data analytics"]),
-    ("Business Analyst", ["business analyst"]),
-    ("Sales Executive", ["sales executive", "sales representative"]),
-    ("Digital Marketing Executive", ["digital marketing executive"]),
-    ("Software Developer", ["software developer", "software engineer"]),
-    ("Python Developer", ["python developer"]),
-    ("Frontend Developer", ["frontend developer", "front-end developer"]),
-    ("Backend Developer", ["backend developer", "back-end developer"]),
-    ("Accountant", ["accountant", "accounting executive"]),
-    ("Administrative Assistant", ["administrative assistant"]),
-    ("Operations Executive", ["operations executive"]),
-]
-
+# =========================================================
 
 def _fallback_role(text):
     text = str(text or "")
@@ -368,6 +316,7 @@ def _fallback_role(text):
     patterns = [
         r"job\s*title\s*:\s*([^\n\r]+)",
         r"position\s*:\s*([^\n\r]+)",
+        r"role\s*:\s*([^\n\r]+)",
         r"designation\s*:\s*([^\n\r]+)",
     ]
 
@@ -376,94 +325,185 @@ def _fallback_role(text):
 
         if match:
             title = match.group(1).strip(" .:-")
-            if title:
-                return title.title()
 
-    lower = text.lower()
-
-    for role, keywords in ROLE_KEYWORDS:
-        if any(keyword in lower for keyword in keywords):
-            return role
+            if title and len(title) < 100:
+                return title
 
     return "Role not identified"
 
 
-# ==================================================
-# 5. JOB DESCRIPTION EXTRACTION
-# ==================================================
+# =========================================================
+# 5. JOB DESCRIPTION REQUIREMENT EXTRACTION
+# =========================================================
 
-def extract_requirements(jd_text):
-    """Return required items, experience range and job role."""
+def _fallback_requirement_details(jd_text):
+    """Limited offline fallback.
+
+    This does not attempt to understand every job description.
+    It extracts explicit requirement-like lines and labels them
+    as mandatory only when the wording is reasonably clear.
+    """
+
+    lines = [
+        re.sub(r"\s+", " ", line).strip(" \t-•*")
+        for line in str(jd_text or "").splitlines()
+    ]
+
+    mandatory = []
+    preferred = []
+
+    mandatory_words = (
+        "required",
+        "must have",
+        "minimum qualification",
+        "qualifications",
+        "proficient in",
+        "proficiency in",
+        "experience with",
+        "ability to",
+        "knowledge of",
+        "strong skills in",
+    )
+
+    preferred_words = (
+        "preferred",
+        "nice to have",
+        "desirable",
+        "an advantage",
+        "bonus",
+    )
+
+    heading_words = (
+        "requirement",
+        "qualification",
+        "what you will do",
+        "responsibilities",
+        "what you'll do",
+        "skills",
+        "experience",
+    )
+
+    active_section = False
+
+    for line in lines:
+        if not line:
+            continue
+
+        lower = line.lower().strip(": ")
+
+        if len(lower) < 65 and any(
+            word in lower for word in heading_words
+        ):
+            active_section = True
+            continue
+
+        if len(lower) < 65 and (
+            lower.endswith(":")
+            or lower in ("about us", "company overview", "benefits")
+        ):
+            active_section = False
+
+        is_preferred = any(
+            word in lower for word in preferred_words
+        )
+
+        is_mandatory = (
+            any(word in lower for word in mandatory_words)
+            or active_section
+        )
+
+        if is_preferred:
+            preferred.append(line)
+        elif is_mandatory and len(line) > 12:
+            mandatory.append(line)
+
+    return {
+        "role": _fallback_role(jd_text),
+        "required_requirements": mandatory[:30],
+        "preferred_requirements": preferred[:20],
+        "exp_min": None,
+        "exp_max": None,
+        "extraction_method": "deterministic_fallback",
+    }
+
+
+def extract_requirement_details(jd_text):
+    """Extract mandatory and preferred requirements from any JD."""
 
     jd_text = str(jd_text or "").strip()
 
-    fallback_items = _fallback_requirements(jd_text)
+    fallback = _fallback_requirement_details(jd_text)
     fallback_exp = _fallback_exp(jd_text)
-    fallback_role = _fallback_role(jd_text)
 
     if not jd_text:
-        return [], (None, None), fallback_role
+        return fallback
 
     prompt = f"""
-You are an experienced HR recruitment analyst.
+You are a careful, evidence-based recruitment analyst.
 
-Analyze this job description and extract the actual job requirements.
+Analyze the job description below.
 
-Return ONLY valid JSON in this format:
+Return ONLY valid JSON in this structure:
 
 {{
-  "role": "job title",
+  "role": "exact job title",
   "required_requirements": [
-    "Microsoft Word",
-    "Excel",
-    "Employment law",
-    "Confidentiality",
-    "Communication",
-    "HRIS",
-    "Recordkeeping"
+    "A specific mandatory skill, qualification or responsibility"
+  ],
+  "preferred_requirements": [
+    "A specific desirable but non-mandatory skill"
   ],
   "exp_min": null,
   "exp_max": null
 }}
 
-IMPORTANT RULES:
+IMPORTANT INSTRUCTIONS:
 
-1. Extract requirements from qualifications and specific job responsibilities.
-2. Include relevant skills and competencies.
-3. Do not treat hobbies, benefits offered by the employer, or general company
-   marketing language as requirements.
-4. Do not treat skills the candidate will learn as mandatory existing skills.
-5. Do not invent requirements.
-6. Keep distinct requirements separate. For example, Excel and Microsoft Word
-   must not be merged into one requirement.
-7. Normalize equivalent wording without changing the meaning.
-8. Only extract experience years if the employer explicitly specifies them.
-9. If no experience requirement is stated, use null for both experience values.
-10. Do not infer experience requirements from the job title.
+1. Identify the actual role and its requirements.
+2. Separate mandatory requirements from preferred requirements.
+3. Include explicit qualifications, tools, technical skills,
+   professional competencies and relevant job responsibilities.
+4. Do not treat company marketing, culture statements or benefits
+   offered to employees as candidate requirements.
+5. Do not treat skills the employee will learn, gain exposure to,
+   or develop after joining as existing requirements.
+6. Do not turn every sentence in a responsibility section into
+   a separate skill.
+7. Keep distinct tools and skills separate.
+8. Do not infer a required degree, certification, years of experience,
+   or technology that is not stated.
+9. Extract experience years only when the employer specifies them.
+10. Use null for experience values if no experience requirement exists.
+11. Do not invent requirements.
+12. Use concise, specific requirement names rather than copying
+    entire paragraphs.
+13. If the description is unclear, return fewer requirements rather
+    than guessing.
+14. Do not use protected characteristics or demographic details
+    as hiring criteria.
 
 JOB DESCRIPTION:
-{jd_text[:18000]}
+{jd_text[:24000]}
 """
 
     try:
         data = _parse_json(_generate(prompt))
 
-        items = _clean_list(
+        required = _extract_names(
             data.get("required_requirements", [])
         )
 
-        if not items:
-            items = fallback_items
+        preferred = _extract_names(
+            data.get("preferred_requirements", [])
+        )
 
+        # Do not silently add broad fallback items to AI results.
+        # That could reintroduce learning outcomes as requirements.
         minimum = _safe_float(data.get("exp_min"))
         maximum = _safe_float(data.get("exp_max"))
 
-        # Use fallback only when the JD contains a clear experience statement.
-        if minimum is None:
-            minimum = fallback_exp[0]
-
-        if maximum is None:
-            maximum = fallback_exp[1]
+        if minimum is None and maximum is None:
+            minimum, maximum = fallback_exp
 
         if (
             minimum is not None
@@ -474,36 +514,51 @@ JOB DESCRIPTION:
 
         role = _clean_text(
             data.get("role"),
-            fallback_role
+            fallback.get("role", "Role not identified")
         )
 
-        if role == "Not provided":
-            role = fallback_role
-
-        # Include explicit fallback requirements that Gemini may have missed.
-        for item in fallback_items:
-            if item not in items:
-                items.append(item)
-
-        return items[:40], (minimum, maximum), role
+        return {
+            "role": role,
+            "required_requirements": required[:40],
+            "preferred_requirements": preferred[:30],
+            "exp_min": minimum,
+            "exp_max": maximum,
+            "extraction_method": "gemini",
+        }
 
     except Exception:
-        return fallback_items[:40], fallback_exp, fallback_role
+        fallback["exp_min"] = fallback_exp[0]
+        fallback["exp_max"] = fallback_exp[1]
+        return fallback
 
 
-# ==================================================
-# 6. CANDIDATE NAME AND PROFILE EXTRACTION
-# ==================================================
+def extract_requirements(jd_text):
+    """Backward-compatible interface used by the existing app.py.
+
+    Returns:
+        required_requirements, (experience_min, experience_max), role
+    """
+
+    details = extract_requirement_details(jd_text)
+
+    return (
+        details["required_requirements"],
+        (details["exp_min"], details["exp_max"]),
+        details["role"],
+    )
+
+
+# =========================================================
+# 6. CANDIDATE PROFILE EXTRACTION
+# =========================================================
 
 def _fallback_name(text, filename="Candidate"):
-    """Try to identify a likely name near the beginning of a resume."""
-
     lines = [
         re.sub(r"\s+", " ", line).strip()
         for line in str(text or "").splitlines()
     ]
 
-    for line in lines[:8]:
+    for line in lines[:10]:
         if not line or len(line) > 55:
             continue
 
@@ -512,162 +567,154 @@ def _fallback_name(text, filename="Candidate"):
 
         if any(
             word in line.lower()
-            for word in [
-                "resume", "curriculum vitae", "profile",
-                "professional summary", "hr assistant"
-            ]
+            for word in (
+                "resume",
+                "curriculum vitae",
+                "professional summary",
+                "profile",
+                "portfolio",
+            )
         ):
             continue
 
-        # All-uppercase names, e.g. ETHAN MARTINEZ.
         if re.fullmatch(r"[A-Z][A-Z .'-]{2,45}", line):
             return line.title()
 
-    # Filename is a last resort, not a candidate-name source.
-    name = os.path.splitext(
-        os.path.basename(filename)
-    )[0]
-
+    name = os.path.splitext(os.path.basename(filename))[0]
     name = re.sub(r"[-_]+", " ", name).strip()
 
     return name.title() if name else "Candidate"
 
 
-def _fallback_candidate_items(text):
-    """Extract evidence terms from a resume."""
+def _fallback_resume_items(text):
+    """Extract explicitly stated skills from a resume.
 
-    text = str(text or "").lower()
-    found = []
+    Generic fallback is intentionally conservative. It does not
+    infer tools from unrelated activities or job titles.
+    """
 
-    for requirement in sorted(
-        KNOWN_REQUIREMENTS,
-        key=len,
-        reverse=True
-    ):
-        if _contains_phrase(text, requirement):
-            found.append(_normalise(requirement))
+    lines = [
+        re.sub(r"\s+", " ", line).strip()
+        for line in str(text or "").splitlines()
+    ]
 
-    # Evidence-based equivalents.
-    evidence_rules = {
-        "confidentiality": [
-            "maintaining confidentiality",
-            "confidential employee records",
-            "confidential information",
-        ],
-        "recordkeeping": [
-            "employee records",
-            "maintaining employee records",
-            "record retention",
-            "filing and retention",
-        ],
-        "communication": [
-            "communication with candidates",
-            "employee inquiries",
-            "respond to employee inquiries",
-            "oral and written",
-        ],
-        "hris": [
-            "hris system",
-            "hris database",
-            "human resources information system",
-        ],
-        "training": [
-            "training sessions",
-            "training programs",
-            "initial training",
-        ],
-        "orientation": [
-            "employee orientation",
-            "orientation materials",
-        ],
-        "benefits": [
-            "employee benefit meetings",
-            "employee benefits",
-            "benefit administration",
-        ],
-        "employee relations": [
-            "employee inquiries",
-            "employee engagement",
-            "employee relations",
-        ],
-        "employment law": [
-            "employment law",
-            "labor law",
-            "labour law",
-        ],
-    }
+    items = []
+    in_skills_section = False
 
-    for requirement, phrases in evidence_rules.items():
-        if any(phrase in text for phrase in phrases):
-            found.append(requirement)
+    section_endings = (
+        "experience",
+        "employment",
+        "education",
+        "projects",
+        "certifications",
+        "summary",
+        "objective",
+        "achievements",
+        "languages",
+    )
 
-    return _clean_list(found)
+    for line in lines:
+        lower = line.lower().strip(" :")
+
+        if len(lower) < 60 and any(
+            marker in lower
+            for marker in ("skills", "technical skills", "core competencies")
+        ):
+            in_skills_section = True
+            continue
+
+        if in_skills_section and len(lower) < 60 and any(
+            marker in lower for marker in section_endings
+        ):
+            in_skills_section = False
+
+        if in_skills_section:
+            parts = re.split(r"[,;|•]", line)
+
+            for part in parts:
+                value = _normalise(part)
+
+                if 1 < len(value) < 65:
+                    items.append(value)
+
+    return _clean_list(items)
 
 
 def extract_candidate_profile(resume_text, filename="Candidate"):
+    """Extract resume facts and retain original text for evidence checks."""
+
     resume_text = str(resume_text or "").strip()
 
     fallback = {
         "candidate_id": "",
         "name": _fallback_name(resume_text, filename),
-        "skills": _fallback_candidate_items(resume_text),
+        "skills": _fallback_resume_items(resume_text),
         "competencies": [],
         "experience": _candidate_experience(resume_text),
         "location": "Not provided",
         "notice_period": "Not provided",
         "expected_ctc": "Not provided",
         "evidence": {},
+        "source_text": resume_text,
     }
 
     if not resume_text:
         return fallback
 
     prompt = f"""
-You are an HR resume analyst.
+You are an accurate resume information extraction assistant.
 
-Extract factual information from this resume.
+Extract only facts supported by the supplied resume.
 
 Return ONLY valid JSON:
 
 {{
   "name": null,
-  "skills": [],
-  "competencies": [],
+  "skills": [
+    {{
+      "name": "skill or tool",
+      "evidence": "short exact quote from the resume"
+    }}
+  ],
+  "competencies": [
+    {{
+      "name": "professional competency",
+      "evidence": "short exact quote from the resume"
+    }}
+  ],
   "experience": null,
   "location": null,
   "notice_period": null,
-  "expected_ctc": null,
-  "evidence": {{
-    "confidentiality": "short supporting resume evidence",
-    "hris": "short supporting resume evidence"
-  }}
+  "expected_ctc": null
 }}
 
 RULES:
 
-1. Extract the actual candidate name from the resume.
+1. Extract the candidate's actual name if available.
 2. Never use the uploaded filename as the candidate's name.
-3. Extract total professional experience in years when explicitly stated.
-4. Do not count education duration as work experience.
-5. Do not invent Excel, Word, software, or other skills.
-6. Separate technical skills from professional competencies.
-7. Extract competencies such as communication, confidentiality,
-   employee relations, training and recordkeeping when supported by evidence.
-8. Evidence must be short phrases from the resume, not invented explanations.
-9. Use null for information that is not available.
-10. Do not infer salary, notice period or location.
+3. Extract tools, technologies, skills and competencies explicitly
+   supported by the resume.
+4. For each skill or competency, provide a short supporting quote.
+5. The evidence quote must be copied from the resume, not invented.
+6. Do not infer Excel, Word, programming languages, software,
+   certifications or tools from unrelated work.
+7. Do not count education duration as work experience.
+8. Do not add hobbies as professional skills.
+9. Do not infer location, salary or notice period.
+10. Use null when information is unavailable.
+11. Avoid duplicate skills.
+12. Do not infer protected characteristics.
 
 RESUME:
-{resume_text[:20000]}
+{resume_text[:24000]}
 """
 
     try:
         data = _parse_json(_generate(prompt))
 
-        skills = _clean_list(data.get("skills", []))
-        competencies = _clean_list(data.get("competencies", []))
+        skills = _extract_names(data.get("skills", []))
+        competencies = _extract_names(data.get("competencies", []))
 
-        # Add deterministic terms found in the resume.
         fallback_items = fallback["skills"]
 
         combined = _clean_list(
@@ -684,10 +731,26 @@ RESUME:
         if name == "Not provided":
             name = fallback["name"]
 
-        evidence = data.get("evidence", {})
+        evidence = {}
 
-        if not isinstance(evidence, dict):
-            evidence = {}
+        for collection in (
+            data.get("skills", []),
+            data.get("competencies", []),
+        ):
+            if not isinstance(collection, list):
+                continue
+
+            for item in collection:
+                if not isinstance(item, dict):
+                    continue
+
+                item_name = _normalise(
+                    item.get("name") or item.get("skill")
+                )
+                quote = str(item.get("evidence") or "").strip()
+
+                if item_name and quote:
+                    evidence[item_name] = quote
 
         return {
             "candidate_id": "",
@@ -699,152 +762,264 @@ RESUME:
             "notice_period": _clean_text(data.get("notice_period")),
             "expected_ctc": _clean_text(data.get("expected_ctc")),
             "evidence": evidence,
+            "source_text": resume_text,
         }
 
     except Exception:
         return fallback
 
 
-# ==================================================
-# 7. REQUIREMENT MATCHING
-# ==================================================
+# =========================================================
+# 7. EVIDENCE-BASED REQUIREMENT MATCHING
+# =========================================================
 
-# These relationships provide partial evidence, not automatic full matches.
-PARTIAL_EVIDENCE = {
-    "employment law": [
-        "compliance",
-        "regulations",
-        "legal compliance",
-    ],
-    "employee relations": [
-        "employee engagement",
-        "employee inquiries",
-        "employee support",
-    ],
-    "excel": [
-        "data management",
-        "reporting",
-    ],
-    "ms word": [
-        "documentation",
-        "reporting",
-    ],
-    "compensation": [
-        "payroll",
-        "benefits",
-    ],
-    "hris": [
-        "database management",
-        "data management",
-    ],
-    "communication": [
-        "customer service",
-        "client handling",
-    ],
-    "orientation": [
-        "onboarding",
-        "training",
-    ],
-    "recordkeeping": [
-        "documentation",
-        "data entry",
-    ],
-}
+def _validated_quote(quote, source_text):
+    """Accept AI evidence only when it appears in the original resume."""
+
+    quote = _normalise_evidence(quote)
+    source = _normalise_evidence(source_text)
+
+    if not quote or not source:
+        return False
+
+    # Exact normalized evidence, not a semantic guess.
+    return quote in source
 
 
-def _requirement_status(requirement, candidate_items):
+def _fallback_requirement_status(requirement, candidate):
+    """Conservative matching when no validated AI assessment exists."""
+
     requirement = _normalise(requirement)
-    candidate_set = set(_clean_list(candidate_items))
 
-    if requirement in candidate_set:
-        return "matched"
+    candidate_items = _clean_list(
+        candidate.get("skills", [])
+        + candidate.get("competencies", [])
+    )
 
-    partial_terms = PARTIAL_EVIDENCE.get(requirement, [])
+    source_text = candidate.get("source_text", "")
 
-    if any(
-        _normalise(term) in candidate_set
-        for term in partial_terms
-    ):
-        return "partial"
+    # Exact extracted skill or competency.
+    if requirement in candidate_items:
+        return "matched", "Explicitly extracted resume skill"
 
-    return "missing"
+    # Exact phrase in the resume.
+    if source_text and _contains_phrase(source_text, requirement):
+        return "matched", requirement
 
-
-# ==================================================
-# 8. NORMALIZED JOB MATCH SCORING
-# ==================================================
-
-def _experience_points(candidate_exp, exp_range):
-    years = _safe_float(candidate_exp)
-
-    minimum, maximum = exp_range or (None, None)
-
-    if years is None:
-        return None
-
-    if minimum is None and maximum is None:
-        return None
-
-    minimum = minimum if minimum is not None else 0
-
-    if years < minimum:
-        if minimum <= 0:
-            return 30.0
-
-        return round(30.0 * years / minimum, 2)
-
-    # Meeting or exceeding the requirement earns full points.
-    return 30.0
+    # Do not award partial credit based on broad, unrelated terms.
+    return "missing", ""
 
 
-def _score(required_skills, exp_range, candidate_skills, candidate_exp):
-    required = _clean_list(required_skills)
-    candidate = _clean_list(candidate_skills)
+def _ai_match_requirements(requirements, candidate):
+    """Ask Gemini to map each requirement to resume evidence.
 
-    matched = []
-    partial = []
-    missing = []
+    Every proposed match must include a quote that can be validated
+    against the original resume. Unverifiable claims are rejected.
+    """
 
-    for requirement in required:
-        status = _requirement_status(requirement, candidate)
+    source_text = str(candidate.get("source_text") or "")
 
-        if status == "matched":
-            matched.append(requirement)
-        elif status == "partial":
-            partial.append(requirement)
-        else:
-            missing.append(requirement)
+    if client is None or not source_text or not requirements:
+        return {}
 
-    # Requirement component: 70 points.
-    if required:
+    prompt = f"""
+You are an evidence-only recruitment matching analyst.
+
+Compare the job requirements with the candidate resume.
+
+Return ONLY valid JSON:
+
+{{
+  "assessments": [
+    {{
+      "requirement": "requirement name",
+      "status": "matched",
+      "evidence": "short exact quote from the resume",
+      "reason": "brief explanation"
+    }}
+  ]
+}}
+
+For every requirement:
+
+- matched: the resume explicitly demonstrates the requirement.
+- partial: the resume contains relevant but incomplete evidence.
+- missing: no relevant evidence is present.
+- Do not infer skills from unrelated experience.
+- Do not assume a tool was used because a candidate performed
+  a task that could use that tool.
+- Do not treat education as professional experience.
+- Do not treat a job title alone as proof of every associated skill.
+- Do not use hobbies or personal characteristics as evidence.
+- Evidence must be a short exact quote copied from the resume.
+- If no exact evidence quote exists, use missing.
+- Assess each requirement independently.
+
+REQUIREMENTS:
+{json.dumps(requirements, ensure_ascii=False)}
+
+RESUME:
+{source_text[:24000]}
+"""
+
+    try:
+        data = _parse_json(_generate(prompt))
+        assessments = data.get("assessments", [])
+
+        if not isinstance(assessments, list):
+            return {}
+
+        output = {}
+
+        for item in assessments:
+            if not isinstance(item, dict):
+                continue
+
+            requirement = _normalise(item.get("requirement"))
+            status = str(item.get("status") or "").lower()
+            evidence = str(item.get("evidence") or "").strip()
+            reason = str(item.get("reason") or "").strip()
+
+            if requirement not in [
+                _normalise(value) for value in requirements
+            ]:
+                continue
+
+            if status not in ("matched", "partial", "missing"):
+                continue
+
+            # Missing does not require evidence.
+            if status == "missing":
+                output[requirement] = {
+                    "status": "missing",
+                    "evidence": "",
+                    "reason": reason or "No supporting evidence found.",
+                }
+                continue
+
+            # Reject any claimed match whose quote is not in the resume.
+            if not _validated_quote(evidence, source_text):
+                output[requirement] = {
+                    "status": "missing",
+                    "evidence": "",
+                    "reason": "AI evidence could not be verified in the resume.",
+                }
+                continue
+
+            output[requirement] = {
+                "status": status,
+                "evidence": evidence,
+                "reason": reason or "Evidence found in the resume.",
+            }
+
+        return output
+
+    except Exception:
+        return {}
+
+
+def _assess_requirements(requirements, candidate):
+    requirements = _extract_names(requirements)
+
+    ai_results = _ai_match_requirements(
+        requirements,
+        candidate
+    )
+
+    details = []
+
+    for requirement in requirements:
+        result = ai_results.get(requirement)
+
+        if result is None:
+            status, evidence = _fallback_requirement_status(
+                requirement,
+                candidate
+            )
+
+            result = {
+                "status": status,
+                "evidence": evidence,
+                "reason": (
+                    "Explicit resume evidence found."
+                    if status == "matched"
+                    else "No sufficient evidence found."
+                ),
+            }
+
+        details.append({
+            "requirement": requirement,
+            "status": result["status"],
+            "evidence": result.get("evidence", ""),
+            "reason": result.get("reason", ""),
+        })
+
+    return details
+
+
+# =========================================================
+# 8. NORMALIZED SCORING
+# =========================================================
+
+def _score(required_skills, exp_range, candidate, candidate_exp):
+    details = _assess_requirements(
+        required_skills,
+        candidate
+    )
+
+    matched = [
+        item["requirement"]
+        for item in details
+        if item["status"] == "matched"
+    ]
+
+    partial = [
+        item["requirement"]
+        for item in details
+        if item["status"] == "partial"
+    ]
+
+    missing = [
+        item["requirement"]
+        for item in details
+        if item["status"] == "missing"
+    ]
+
+    total = len(details)
+
+    if total:
         requirement_points = (
-            70.0 * (
-                len(matched) + 0.5 * len(partial)
-            ) / len(required)
+            70.0
+            * (len(matched) + 0.5 * len(partial))
+            / total
         )
     else:
         requirement_points = None
 
-    # Experience component: 30 points, only if required by the JD.
-    exp_points = _experience_points(candidate_exp, exp_range)
+    exp_points = _experience_points(
+        candidate_exp,
+        exp_range
+    )
 
-    available_points = []
-    maximum_points = []
+    has_experience_requirement = (
+        exp_range is not None
+        and (
+            exp_range[0] is not None
+            or exp_range[1] is not None
+        )
+    )
 
-    if requirement_points is not None:
-        available_points.append(requirement_points)
-        maximum_points.append(70.0)
-
-    if exp_points is not None:
-        available_points.append(exp_points)
-        maximum_points.append(30.0)
-
-    if not available_points:
+    if requirement_points is None:
         score = 0.0
+
+    elif has_experience_requirement:
+        # Unknown candidate experience earns zero experience points.
+        score = requirement_points + (exp_points or 0.0)
+
     else:
-        score = (
-            sum(available_points) / sum(maximum_points)
-        ) * 100
+        # Normalize requirements to 100 when the JD has no
+        # explicit experience requirement.
+        score = (requirement_points / 70.0) * 100.0
 
     score = round(max(0.0, min(100.0, score)), 2)
 
@@ -858,81 +1033,48 @@ def _score(required_skills, exp_range, candidate_skills, candidate_exp):
         "matched_count": len(matched),
         "partial_count": len(partial),
         "missing_count": len(missing),
-        "total_requirements": len(required),
+        "total_requirements": total,
+        "experience_required": has_experience_requirement,
     }
 
-    return score, matched, partial, missing, breakdown
+    return score, matched, partial, missing, breakdown, details
 
 
-# ==================================================
+# =========================================================
 # 9. RECRUITER INSIGHT
-# ==================================================
+# =========================================================
 
 def _ai_note(
     role,
-    req_skills,
     candidate_name,
-    candidate_skills,
-    candidate_exp,
     match_score,
-    matched=None,
-    missing=None,
-    partial=None,
+    matched,
+    partial,
+    missing,
+    details=None,
 ):
-    matched = matched or []
-    missing = missing or []
-    partial = partial or []
-
     fallback = (
-        f"{candidate_name} has a {match_score:.1f}% "
-        f"job match for {role}. "
+        f"{candidate_name} has a {match_score:.1f}% job match "
+        f"for {role}. "
         f"Matched: {', '.join(matched) or 'None'}. "
         f"Partial evidence: {', '.join(partial) or 'None'}. "
         f"Missing or unverified: {', '.join(missing) or 'None'}."
     )
 
-    # Deterministic fallback is always available.
     if client is None:
         return fallback
 
-    prompt = f"""
-Write two concise, neutral recruiter observations.
-
-Use only the supplied evidence.
-Do not invent qualifications or facts.
-Do not make a hiring decision.
-Do not infer personality or protected characteristics.
-
-Role: {role}
-Requirements: {req_skills}
-Candidate evidence: {candidate_skills}
-Experience stated: {candidate_exp}
-Matched requirements: {matched}
-Partial evidence: {partial}
-Missing or unverified: {missing}
-Job match score: {match_score}/100
-
-Clearly distinguish partial evidence from confirmed evidence.
-"""
-
-    try:
-        note = _generate(prompt)
-
-        if len(note) > 20:
-            return note
-
-    except Exception:
-        pass
-
+    # Prefer deterministic notes. AI-generated prose must not
+    # change the underlying score or evidence classifications.
     return fallback
 
 
-# ==================================================
+# =========================================================
 # 10. CANDIDATE ANALYSIS
-# ==================================================
+# =========================================================
 
 def analyze_candidate(*args):
-    """Support existing app.py calling formats."""
+    """Support the existing app.py calling formats."""
 
     if len(args) == 5:
         _, candidate, requirements, exp_range, role = args
@@ -950,50 +1092,33 @@ def analyze_candidate(*args):
     if not isinstance(candidate, dict):
         raise TypeError("Candidate must be a dictionary.")
 
-    candidate_items = _clean_list(
-        candidate.get("skills", [])
-        + candidate.get("competencies", [])
-    )
+    candidate_exp = candidate.get("experience")
 
     (
         score,
         matched,
         partial,
         missing,
-        breakdown
+        breakdown,
+        details,
     ) = _score(
         requirements or [],
         exp_range or (None, None),
-        candidate_items,
-        candidate.get("experience"),
+        candidate,
+        candidate_exp,
     )
 
     name = candidate.get("name") or "Candidate"
 
     note = _ai_note(
         role or "Role not identified",
-        requirements or [],
         name,
-        candidate_items,
-        candidate.get("experience"),
         score,
         matched,
-        missing,
         partial,
+        missing,
+        details,
     )
-
-    requirement_details = []
-
-    for requirement in _clean_list(requirements or []):
-        status = _requirement_status(
-            requirement,
-            candidate_items
-        )
-
-        requirement_details.append({
-            "requirement": requirement,
-            "status": status,
-        })
 
     return {
         "match_score": score,
@@ -1001,13 +1126,15 @@ def analyze_candidate(*args):
         "partial": partial,
         "missing": missing,
         "score_breakdown": breakdown,
-        "requirement_details": requirement_details,
+        "requirement_details": details,
         "recruiter_note": note,
         "role": role,
     }
 
 
 def analyze(jd_text, resume_text):
+    """Single-candidate analysis used by the Streamlit app."""
+
     requirements, exp_range, role = extract_requirements(jd_text)
 
     profile = extract_candidate_profile(
@@ -1027,16 +1154,12 @@ def analyze(jd_text, resume_text):
     return result
 
 
-# ==================================================
+# =========================================================
 # 11. CANDIDATE INTEREST ASSESSMENT
-# ==================================================
+# =========================================================
 
 def _fallback_interest_assessment(answer):
-    text = re.sub(
-        r"\s+",
-        " ",
-        str(answer or "").strip().lower()
-    )
+    text = _normalise_evidence(answer)
 
     negative = [
         r"\bnot interested\b",
@@ -1055,13 +1178,15 @@ def _fallback_interest_assessment(answer):
         r"\bi am interested\b",
         r"\bi'm interested\b",
         r"\binterested in the role\b",
-        r"\binterested because\b",
+        r"\binterested in this opportunity\b",
         r"\bkeen to proceed\b",
         r"\bopen to exploring\b",
         r"\bopen to discussing\b",
         r"\bexcited about\b",
         r"\bwould like to know more\b",
         r"\bkeen to learn more\b",
+        r"\byes,? i am open\b",
+        r"\byes,? i am interested\b",
     ]
 
     if any(re.search(pattern, text) for pattern in negative):
@@ -1095,15 +1220,23 @@ def _fallback_interest_assessment(answer):
 
 
 def ai_assess_interest(name, question, answer, history=None):
-    """Assess interest only from direct interest questions."""
+    """Assess interest only when the question asks about interest."""
 
-    question_text = str(question or "").lower()
+    question_text = _normalise_evidence(question)
 
-    is_interest_question = (
-        "open to exploring new opportunities" in question_text
-        or "what interests you most" in question_text
-        or "interested in this opportunity" in question_text
-        or "interest in this role" in question_text
+    interest_phrases = (
+        "open to exploring new opportunities",
+        "open to this opportunity",
+        "what interests you most",
+        "interested in this opportunity",
+        "interest in this role",
+        "open to the opportunity",
+        "interested in the role",
+    )
+
+    is_interest_question = any(
+        phrase in question_text
+        for phrase in interest_phrases
     )
 
     if not is_interest_question:
