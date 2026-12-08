@@ -82,15 +82,15 @@ _KNOWN_SKILLS = [
     "deep learning", "nlp", "java", "javascript", "react", "node.js", "aws",
     "docker", "kubernetes", "mongodb", "postgresql", "data analysis",
     "communication", "leadership", "project management", "sales", "crm",
-    "lead generation", "negotiation", "field sales", "digital marketing", "seo",
-    "social media", "hr", "recruitment", "talent acquisition", "accounting",
-    "financial analysis", "customer service", "marketing", "strategic planning",
+    "lead generation", "negotiation", "field sales", "target achievement",
+    "client handling", "digital marketing", "seo", "social media", "hr",
+    "recruitment", "talent acquisition", "screening", "interviewing",
+    "accounting", "financial analysis", "customer service", "marketing",
+    "strategic planning", "reporting", "data visualization", "business analysis",
+    "stakeholder management", "documentation", "campaign management",
+    "analytics", "statistics", "data entry", "operations", "process management",
 ]
 
 
 def _norm(value: Any) -> str:
     text = re.sub(r"\s+", " ", str(value or "").strip().lower())
-    return _SKILL_ALIASES.get(text, text)
-
-
-def _clean_list(values: Any, limit: int = 30) -> list[str]:
