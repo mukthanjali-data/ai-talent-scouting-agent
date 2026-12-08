@@ -1,301 +1,96 @@
-import google.generativeai as genai
+"""TalentAI Scout analysis engine.
+
+Gemini is optional. When no API key is configured, or a Gemini request fails,
+the module uses deterministic local extraction and scoring.
+
+Scoring is normalized to 0-100: skills contribute 70 points and experience
+contributes 20 points; the combined 90-point raw score is scaled to 100.
+"""
+from __future__ import annotations
+
 import json
 import os
 import re
-from dotenv import load_dotenv
+from typing import Any
 
-# Load env
-load_dotenv()
-genai.configure(api_key=os.getenv("GOOGLE_API_KEY"))
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except Exception:
+    pass
 
-# Model
-model = genai.GenerativeModel("gemini-pro")
-print("GEMINI MODEL INITIALIZED")
-
-# ─────────────────────────────────────────
-# Fallback extractors
-# ─────────────────────────────────────────
-def _fallback_skills(text):
-    known = [
-        "python","sql","excel","power bi","tableau","machine learning",
-        "deep learning","nlp","java","javascript","react","node.js","aws",
-        "docker","kubernetes","mongodb","postgresql","data analysis",
-        "communication","leadership","project management","sales","crm",
-        "lead generation","negotiation","field sales","digital marketing",
-        "seo","social media","hr","recruitment","talent acquisition"
-    ]
-    tl = text.lower()
-    return [s for s in known if s in tl]
-
-def _fallback_exp(text):
-    match = re.search(r'(\d+)\s*year', text.lower())
-    return (int(match.group(1)), int(match.group(1)) + 2) if match else (2, 5)
-
-def _fallback_role(text):
-    if "data analyst" in text.lower():
-        return "Data Analyst"
-    if "sales" in text.lower():
-        return "Sales Executive"
-    return "Unknown Role"
-
-# ─────────────────────────────────────────
-# Extract JD Requirements
-# ─────────────────────────────────────────
-def extract_requirements(jd_text):
-    fallback_skills = _fallback_skills(jd_text)
-    fallback_exp = _fallback_exp(jd_text)
-    fallback_role = _fallback_role(jd_text)
-
-    prompt = f"""
-Extract role, skills and experience.
-
-Return JSON:
-{{
-    "role": "",
-    "skills": [],
-    "exp_min": 2,
-    "exp_max": 5
-}}
-
-JD:
-{jd_text[:2000]}
-"""
-
-    try:
-        response = model.generate_content(prompt)
-        data = json.loads(response.text)
-
-        skills = data.get("skills", fallback_skills)
-        exp_min = int(data.get("exp_min", fallback_exp[0]))
-        exp_max = int(data.get("exp_max", fallback_exp[1]))
-        role = data.get("role", fallback_role)
-
-        return skills[:8], (exp_min, exp_max), role
-
-    except Exception:
-        return fallback_skills[:8], fallback_exp, fallback_role
+# Override this in the environment or Streamlit secrets if Google changes models.
+MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 
 
-
-# ─────────────────────────────────────────
-# Extract Candidate Profile from Resume
-# ─────────────────────────────────────────
-def extract_candidate_profile(resume_text, filename):
-    prompt = f"""
-Extract candidate information from this resume.
-
-Return ONLY valid JSON:
-{{
-    "name": "",
-    "skills": [],
-    "experience": 0,
-    "location": "N/A",
-    "notice_period": "N/A",
-    "expected_ctc": "N/A"
-}}
-
-Use only information explicitly stated in the resume.
-Do not invent skills or experience.
-Include technical and soft skills when explicitly mentioned.
-
-Resume:
-{resume_text[:10000]}
-"""
-
-    try:
-        response = model.generate_content(prompt)
-        raw_text = response.text.strip()
-
-        # Remove Markdown JSON code fences if present
-        raw_text = re.sub(r"^```(?:json)?\s*", "", raw_text)
-        raw_text = re.sub(r"\s*```$", "", raw_text)
-
-        data = json.loads(raw_text)
-
-        skills = data.get("skills", [])
-        if not isinstance(skills, list):
-            skills = []
-
-        return {
-            "name": data.get("name") or filename,
-            "skills": skills,
-            "experience": float(data.get("experience") or 0),
-            "location": data.get("location") or "N/A",
-            "notice_period": data.get("notice_period") or "N/A",
-            "expected_ctc": data.get("expected_ctc") or "N/A"
-        }
-
-    except Exception as e:
-        print(f"Resume extraction failed for {filename}: {e}")
-        return {
-            "name": filename,
-            "skills": [],
-            "experience": 0,
-            "location": "N/A",
-            "notice_period": "N/A",
-            "expected_ctc": "N/A"
-        }
-
-# ─────────────────────────────────────────
-# Scoring
-# ─────────────────────────────────────────
-def _score(required_skills, exp_range, candidate_skills, candidate_exp):
-    req = [s.lower() for s in required_skills]
-    can = [s.lower() for s in candidate_skills]
-
-    matched = [s for s in candidate_skills if s.lower() in req]
-    missing = [s for s in required_skills if s.lower() not in can]
-
-    skill_score = (len(matched) / len(required_skills)) * 70 if required_skills else 70
-    exp_score = 20 if candidate_exp >= exp_range[0] else 10
-
-    total = round(min(100, skill_score + exp_score), 2)
-
-    return total, matched, missing
-
-# ─────────────────────────────────────────
-# Recruiter Note
-# ─────────────────────────────────────────
-def _ai_note(role, req_skills, candidate_name, candidate_skills, candidate_exp, match_score):
-    prompt = f"""
-Role: {role}
-Required Skills: {', '.join(req_skills)}
-Candidate: {candidate_name}
-Skills: {', '.join(candidate_skills)}
-Experience: {candidate_exp}
-Score: {match_score}
-
-Write 2 short sentences: fit + action.
-"""
-
-    try:
-        response = model.generate_content(prompt)
-        text = response.text.strip()
-
-        if text and len(text) > 20:
-            return text
-        raise ValueError
-
-    except Exception:
-        fit = "strong" if match_score >= 70 else "partial" if match_score >= 50 else "weak"
-        return f"{candidate_name} shows {fit} fit. Recommend interview."
-
-# ─────────────────────────────────────────
-# Analyze structured candidate
-# ─────────────────────────────────────────
-def analyze_candidate(*args):
-    """
-    Handles both:
-    1) analyze_candidate(jd_text, candidate)
-    2) analyze_candidate(candidate, skills, exp, role)
-    3) analyze_candidate(jd, candidate, skills, exp, role)
-    """
-
-    # Case 1: Full 5 args (your current app call)
-    if len(args) == 5:
-        _, candidate, skills, exp_range, role = args
-
-    # Case 2: Clean 4 args
-    elif len(args) == 4:
-        candidate, skills, exp_range, role = args
-
-    # Case 3: Only JD + candidate
-    elif len(args) == 2:
-        jd_text, candidate = args
-        skills, exp_range, role = extract_requirements(jd_text)
-
-    else:
-        raise ValueError("Invalid arguments passed to analyze_candidate")
-
-    # Scoring
-    score, matched, missing = _score(
-        skills,
-        exp_range,
-        candidate.get("skills", []),
-        candidate.get("experience", 0)
-    )
-
-    # AI note (safe fallback)
-    try:
-        note = _ai_note(
-            role,
-            skills,
-            candidate.get("name", "Candidate"),
-            candidate.get("skills", []),
-            candidate.get("experience", 0),
-            score
-        )
-    except:
-        note = f"{candidate.get('name','Candidate')} shows a {score}% match."
-
-    return {
-        "match_score": score,
-        "matched": matched,
-        "missing": missing,
-        "recruiter_note": note,
-        "role": role
-    }
-
-# ─────────────────────────────────────────
-# Analyze free text
-# ─────────────────────────────────────────
-def analyze(jd_text, resume_text):
-    skills, exp_range, role = extract_requirements(jd_text)
-
-    candidate_skills = _fallback_skills(resume_text)
-    exp_match = re.search(r'(\d+)\s*year', resume_text.lower())
-    candidate_exp = int(exp_match.group(1)) if exp_match else 2
-
-    score, matched, missing = _score(
-        skills, exp_range,
-        candidate_skills, candidate_exp
-    )
-
-    note = _ai_note(role, skills, "Candidate",
-                    candidate_skills, candidate_exp, score)
-
-    return {
-        "match_score": score,
-        "matched": matched,
-        "missing": missing,
-        "recruiter_note": note,
-        "role": role
-    }
-
-# ─────────────────────────────────────────
-# Interest Assessment
-# ─────────────────────────────────────────
-def ai_assess_interest(name, question, answer, history):
-    try:
-        response = model.generate_content(answer)
-
+def _get_api_key() -> str | None:
+    """Read the API key from environment variables or Streamlit secrets."""
+    key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    if not key:
         try:
-            result = json.loads(response.text)
-        except:
-            result = {
-                "interest_delta": 0,
-                "ai_followup": "Thank you for sharing that!",
-                "sentiment": "neutral"
-            }
+            import streamlit as st
+            key = st.secrets.get("GEMINI_API_KEY") or st.secrets.get("GOOGLE_API_KEY")
+        except Exception:
+            key = None
+    return key.strip() if isinstance(key, str) and key.strip() else None
 
-        return result
 
+def _generate(prompt: str) -> str | None:
+    """Call Gemini safely; never expose prompts, resumes, or credentials in logs."""
+    api_key = _get_api_key()
+    if not api_key:
+        return None
+    try:
+        from google import genai
+        client = genai.Client(api_key=api_key)
+        response = client.models.generate_content(model=MODEL_NAME, contents=prompt)
+        result = getattr(response, "text", None)
+        return result.strip() if isinstance(result, str) and result.strip() else None
     except Exception:
-        return {
-            "interest_delta": 0,
-            "ai_followup": "Thank you for sharing that!",
-            "sentiment": "neutral"
-        }
+        return None
 
-# ─────────────────────────────────────────
-# Simple interest score
-# ─────────────────────────────────────────
-def interest_score(answer):
-    ans = answer.lower()
 
-    if any(w in ans for w in ["yes","sure","interested","open","excited","love"]):
-        return 75
-    elif any(w in ans for w in ["no","not","busy"]):
-        return 20
-    else:
-        return 50
+def _parse_json(raw: str | None) -> dict[str, Any] | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    cleaned = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw.strip(), flags=re.I)
+    try:
+        data = json.loads(cleaned)
+        return data if isinstance(data, dict) else None
+    except json.JSONDecodeError:
+        # Some model responses add a short sentence around the JSON object.
+        match = re.search(r"\{.*\}", cleaned, flags=re.S)
+        if match:
+            try:
+                data = json.loads(match.group(0))
+                return data if isinstance(data, dict) else None
+            except json.JSONDecodeError:
+                return None
+    return None
+
+
+_SKILL_ALIASES = {
+    "powerbi": "power bi", "ms excel": "excel", "microsoft excel": "excel",
+    "py": "python", "js": "javascript", "nodejs": "node.js",
+    "postgres": "postgresql", "postgre sql": "postgresql", "ml": "machine learning",
+    "dl": "deep learning", "natural language processing": "nlp",
+    "customer relationship management": "crm", "social-media marketing": "social media",
+}
+
+_KNOWN_SKILLS = [
+    "python", "sql", "excel", "power bi", "tableau", "machine learning",
+    "deep learning", "nlp", "java", "javascript", "react", "node.js", "aws",
+    "docker", "kubernetes", "mongodb", "postgresql", "data analysis",
+    "communication", "leadership", "project management", "sales", "crm",
+    "lead generation", "negotiation", "field sales", "digital marketing", "seo",
+    "social media", "hr", "recruitment", "talent acquisition", "accounting",
+    "financial analysis", "customer service", "marketing", "strategic planning",
+]
+
+
+def _norm(value: Any) -> str:
+    text = re.sub(r"\s+", " ", str(value or "").strip().lower())
+    return _SKILL_ALIASES.get(text, text)
+
+
+def _clean_list(values: Any, limit: int = 30) -> list[str]:
