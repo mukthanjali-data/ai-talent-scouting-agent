@@ -1,241 +1,385 @@
-# 🤖 TalentAI Scout  
-### *AI-Powered Intelligent Recruitment Agent*
 
-> 🚀 Hire smarter. Faster. Better. 
+# 🤖 TalentAI Scout
+### AI-Powered Candidate Matching & Resume Evaluation
 
----
+**Hire smarter. Screen consistently. Make evidence-based decisions.**
 
-## 🌐 Project Link
+TalentAI Scout is an AI-assisted recruitment application that analyzes job descriptions, evaluates candidate resumes, identifies skill gaps and helps recruiters compare candidates using transparent, explainable matching scores.
 
-👉 https://ai-talent-agent-muktha.streamlit.app/
+🌐 **Live Application:** https://ai-talent-agent-muktha.streamlit.app/
 
----
-
-## 🎥 Demo Video
-
-👉 https://drive.google.com/file/d/1-RqMk__cFHJIFri2RKowq_5cI1DubNVs/view?usp=sharing
+🎥 **Demo Video:** https://drive.google.com/file/d/1-RqMk__cFHJIFri2RKowq_5cI1DubNVs/view?usp=sharing
 
 ---
 
-## 🧠 What is TalentAI Scout?
+## 1. The Problem
 
-**TalentAI Scout** is an end-to-end AI recruitment system that automates the entire hiring workflow — from **Job Description parsing** to **candidate ranking and resume evaluation**.
+Recruiters often spend significant time reviewing resumes and comparing candidate qualifications against job requirements.
 
-It enables recruiters to **save time, improve accuracy, and make better hiring decisions using AI**.
+Common challenges include:
 
----
+- Manual resume screening and repetitive evaluation.
+- Difficulty identifying relevant skills across different resume formats.
+- Inconsistent candidate comparisons.
+- Limited visibility into missing qualifications.
+- Lack of a structured way to assess candidate interest.
 
-## ❗ Problem Statement
+## 2. The Solution
 
-Recruiters today face multiple challenges:
+TalentAI Scout brings job description analysis, candidate matching, resume evaluation and candidate engagement assessment into one application.
 
-- ⏳ Manual resume screening takes hours  
-- ❌ Poor candidate-job matching  
-- 📞 No visibility into candidate interest  
-- 🔄 Constant switching between multiple tools  
+It helps recruiters:
 
----
+- Extract job requirements from job descriptions.
+- Identify candidate skills and experience.
+- Compare qualifications against job requirements.
+- Highlight matched and missing requirements.
+- Generate explainable candidate evaluation results.
+- Assess candidate interest separately using actual responses.
 
-## 💡 Solution
+The application is designed to support recruiter decisions, not replace human judgment.
 
-TalentAI Scout provides a **unified intelligent platform** that:
+## 3. Core Features
 
-- 📄 Understands Job Descriptions using AI  
-- 🎯 Matches candidates based on skills and experience  
-- 💬 Simulates candidate interaction (*Interest Check*)  
-- 🧠 Provides explainable insights  
-- 🏆 Automatically ranks candidates  
+### 📄 AI-Powered Job Description Analysis
 
----
+- Accepts pasted or uploaded job descriptions.
+- Identifies the job role and relevant requirements.
+- Separates required and preferred qualifications.
+- Extracts explicitly stated experience requirements.
+- Uses deterministic parsing and AI-assisted interpretation.
 
-## ⚙️ Core Features
+### 🎯 Candidate Matching
 
-### 📄 1. AI JD Parsing
-- Automatically extracts role, skills, and experience  
-- Handles real-world, unstructured job descriptions  
+Evaluates candidates against:
 
----
+- Required skills and qualifications.
+- Explicitly specified experience requirements.
+- Available candidate evidence.
 
-### 🎯 2. Smart Candidate Matching
-Matches candidates based on:
+**Evaluation outputs:**
 
-- Skills  
-- Experience  
+- Job Match Score.
+- Matched requirements.
+- Missing requirements.
+- Candidate experience assessment.
+- Explainable recruiter insights.
 
-**Outputs:**
-- Match Score  
-- Matched Skills  
-- Missing Skills  
-- Recruiter Insight  
+### 📑 Resume Parsing and Evaluation
 
----
+Supports resume evaluation using PDF, DOCX and TXT documents.
 
-### 💬 3. Interest Check *(Unique Feature)*
-Simulates recruiter interaction:
+The application extracts available candidate information and compares it with the selected job description.
 
-> *"Are you open to this opportunity?"*
+**Outputs include:**
 
-- Generates an **Interest Score**  
-- Enhances ranking accuracy  
+- Candidate profile information.
+- Extracted skills.
+- Experience information.
+- Qualification gaps.
+- Job Match Score.
 
----
+### 💬 Candidate Interest Assessment
 
-### 🏆 4. Intelligent Ranking
-- **Final Score = Match Score + Interest Score**  
-- Enables faster and better shortlisting  
+Candidate interest is evaluated separately from job matching.
 
----
+The application can collect responses to engagement questions concerning:
 
-### 📋 5. Resume Evaluation
-- Upload or paste a resume  
-- Compare directly with Job Description  
+- Openness to the opportunity.
+- Relocation preferences.
+- Expected compensation.
+- Notice period and joining availability.
+- Interest in the role.
 
-**Outputs:**
-- Match Percentage  
-- Role Detection  
-- Skill Gap Analysis  
-- Hiring Recommendation  
+An Interest Score is generated only when actual candidate responses are available and can be meaningfully evaluated.
 
----
+**Important:** Interest is not assumed, simulated or blended into the Job Match Score.
 
-## 📊 Scoring Logic
+### 🏆 Candidate Ranking
 
-The system uses a weighted scoring model:
+Candidates are ranked using their **Job Match Score only**.
 
-- **Skill Match Score (High Weight)**  
-  Based on overlap between JD skills and candidate skills  
+Interest assessment is displayed separately as additional recruiter information.
 
-- **Experience Score (Medium Weight)**  
-  Based on required vs actual experience  
+This separation prevents an enthusiastic response from artificially increasing a candidate's qualification score.
 
-- **Interest Score (Medium Weight)**  
-  Based on simulated candidate response  
+### 📊 Single-Candidate Evaluation
 
-👉 **Final Score = Combined Intelligent Ranking (Skill + Experience + Interest)**  
+Recruiters can evaluate an individual resume against a job description to understand:
 
-This ensures a balanced and explainable ranking system.
+- Role alignment.
+- Relevant qualifications.
+- Skill gaps.
+- Experience alignment.
+- Evidence supporting the evaluation.
 
----
+### 📤 Results and Reporting
 
-## 🧪 Sample Input & Output
-
-### 📥 Input (Job Description)
-Looking for a Data Analyst with Python, SQL, Excel, and 2+ years of experience.
-
-### 📤 Output
-- Candidate A → Match: 85%, Interest: 90%, Final Score: 88  
-- Candidate B → Match: 70%, Interest: 60%, Final Score: 65  
-
-👉 Candidates are automatically ranked based on final score.
+The application supports candidate comparison and results export where available in the application interface.
 
 ---
 
-## 🔄 How It Works
+## 4. Transparent Scoring Methodology
 
-1. Paste or upload Job Description  
-2. AI extracts skills & requirements  
-3. Candidates are matched and scored  
-4. Interest simulation is performed  
-5. Final ranked list is generated  
-6. Recruiter reviews insights and selects candidates  
+TalentAI Scout uses a weighted qualification-based matching model.
 
----
+| Component | Weight |
+|---|---:|
+| Required requirements | 70 points |
+| Explicit experience requirement | 30 points |
+| **Total** | **100 points** |
 
-## 🧠 Architecture
+### Required Requirements — 70 Points
 
-TalentAI Scout follows a modular architecture:
+Evaluates how well the candidate's available qualifications and skills match the mandatory job requirements.
 
-1. **Input Layer**
-   - Job Description (JD)
-   - Candidate Data / Resume  
+### Experience — 30 Points
 
-2. **AI Processing Layer**
-   - JD Parsing (Gemini API)  
-   - Skill & Experience Extraction  
-   - Resume Parsing  
+Evaluates experience only when the employer explicitly specifies an experience requirement in the job description.
 
-3. **Matching Engine**
-   - Skill Matching Algorithm  
-   - Experience Scoring  
-   - Gap Analysis  
+### Jobs Without an Experience Requirement
 
-4. **Engagement Layer**
-   - Simulated Candidate Interaction  
-   - Interest Score Calculation  
+When the job description does not specify an experience requirement, the required-qualification score is normalized to 100 points.
 
-5. **Ranking Engine**
-   - Final Score = Match Score + Interest Score  
+### Preferred Requirements
 
-6. **Output Layer**
-   - Ranked Candidates  
-   - Recruiter Insights  
+Preferred qualifications are reported separately and do not increase the mandatory qualification score.
+
+### Interest Assessment
+
+Interest is a separate assessment and is never included in the Job Match Score or candidate ranking.
+
+**Ranking principle:**
+
+`Candidate Ranking = Job Match Score`
+
+This makes candidate comparisons more transparent and consistent.
 
 ---
 
-## 🖥️ Tech Stack
+## 5. How It Works
 
-- **Frontend:** Streamlit  
-- **Backend:** Python  
-- **AI Model:** Google Gemini API  
-- **Libraries:** PyPDF2, python-docx, python-dotenv  
+1. Enter or upload a job description.
+2. Extract the role, required skills and experience criteria.
+3. Upload candidate resumes or use the clearly identified synthetic demonstration dataset.
+4. Extract candidate information.
+5. Compare available candidate evidence against job requirements.
+6. Calculate Job Match Scores.
+7. Rank candidates by Job Match Score.
+8. Review matched requirements, missing requirements and evaluation explanations.
+9. Collect actual candidate responses when conducting an interest assessment.
+10. Review the separate interest assessment alongside the qualification results.
 
 ---
 
-## 📂 Project Structure
+## 6. Technical Architecture
 
-```
-ai-talent-scout/
+TalentAI Scout follows a modular application architecture.
+
+**Input Layer**
+- Job descriptions.
+- Candidate resumes.
+- Structured demonstration profiles.
+
+**AI and Extraction Layer**
+- Job description parsing.
+- Candidate profile extraction.
+- Skill and experience identification.
+- AI-assisted semantic interpretation.
+
+**Matching Engine**
+- Requirement comparison.
+- Experience evaluation.
+- Qualification scoring.
+- Evidence-based gap analysis.
+
+**Engagement Layer**
+- Candidate response collection.
+- Separate interest assessment.
+
+**Ranking Layer**
+- Job Match Score calculation.
+- Candidate ranking.
+- Explainable comparison results.
+
+**Output Layer**
+- Candidate evaluation.
+- Ranking results.
+- Skill gap analysis.
+- Recruiter-facing insights.
+- Results export.
+
+---
+
+## 7. Technology Stack
+
+| Component | Technology |
+|---|---|
+| Frontend and application | Streamlit |
+| Programming language | Python |
+| AI model | Google Gemini API |
+| PDF extraction | pypdf |
+| DOCX extraction | python-docx |
+| Configuration | python-dotenv |
+| Data handling | Python |
+
+---
+
+## 8. Project Structure
+
+```text
+ai-talent-scouting-agent/
 │
-├── app.py              # Streamlit UI  
-├── brain.py            # AI logic + scoring engine  
-├── candidates.json     # Candidate dataset  
-├── requirements.txt  
-└── README.md  
+├── app.py
+├── brain.py
+├── candidates.json
+├── requirements.txt
+├── README.md
+│
+├── .streamlit/
+│   └── config.toml
+│
+├── .devcontainer/
+│   └── devcontainer.json
+│
+└── tests/
+    └── test_brain.py
 ```
 
 ---
 
-## ▶️ How to Run
+## 9. Installation and Setup
+
+### Prerequisites
+
+- Python 3.11
+- pip
+- Google Gemini API key
+
+### Step 1: Clone the repository
 
 ```bash
+git clone https://github.com/mukthanjali-data/ai-talent-scouting-agent.git
+cd ai-talent-scouting-agent
+```
+
+### Step 2: Install dependencies
+
+```bash
+python -m pip install --upgrade pip
 pip install -r requirements.txt
+```
+
+### Step 3: Configure the API key
+
+Create a local `.env` file:
+
+```env
+GEMINI_API_KEY=your_api_key_here
+```
+
+Never commit API keys or secret credentials to GitHub.
+
+For hosted deployment, configure the API key using the platform's secret-management settings.
+
+### Step 4: Start the application
+
+```bash
 streamlit run app.py
 ```
 
----
+The application will be available locally at:
 
-## 🔥 Key Highlights
-
-- ✅ AI-based JD understanding  
-- ✅ Explainable candidate scoring  
-- ✅ Interest-based ranking *(unique feature)*  
-- ✅ Resume evaluation system  
-- ✅ End-to-end recruitment workflow  
+```text
+http://localhost:8501
+```
 
 ---
 
-## 📈 Impact
+## 10. Testing and Quality Assurance
 
-- ⏱️ Saves **60%+ recruiter time**  
-- 🎯 Improves hiring accuracy  
-- 🔄 Reduces manual effort  
+The project includes automated tests for core matching and scoring behavior.
+
+Testing should cover:
+
+- Job description requirement extraction.
+- Experience-range parsing.
+- Candidate profile extraction.
+- Requirement matching.
+- Score calculation.
+- Separation of interest and qualification scores.
+- Missing or insufficient candidate information.
+- AI and extraction failure handling.
+
+Run automated tests using:
+
+```bash
+pytest -q
+```
+
+Automated tests are important, but they do not guarantee perfect extraction or hiring accuracy. Real resumes, different job descriptions and live API behavior must also be tested.
 
 ---
 
-## 👩‍💻 Author
+## 11. Important Limitations and Responsible Use
 
-**Mukthanjali Bonala**  
-Aspiring Data Analyst | AI Enthusiast  
+TalentAI Scout is a decision-support application.
 
-🔗 GitHub: https://github.com/mukthanjali-data  
-🔗 LinkedIn: https://www.linkedin.com/in/mukthanjalibonala  
+- AI-generated extraction and matching results can contain errors.
+- Resume formats and wording may affect extraction quality.
+- Missing information must not be interpreted as proof that a candidate lacks a qualification.
+- Candidate evidence should be reviewed before making decisions.
+- Interest assessments require actual candidate responses.
+- The application must not make final hiring decisions autonomously.
+- Recruiters should independently verify qualifications and follow applicable employment, privacy and anti-discrimination requirements.
+
+Candidate resumes and personal information should be handled securely and only for authorized recruitment purposes.
+
+The demonstration dataset contains synthetic candidate profiles and must not be treated as real applicant information.
 
 ---
 
-## 🏁 Conclusion
+## 12. Future Development
 
-**TalentAI Scout** transforms traditional hiring into a smart, AI-driven process — enabling recruiters to make **faster, more accurate, and confident decisions**.
+Potential improvements include:
+
+- Expanded resume-format compatibility.
+- More comprehensive automated testing.
+- Improved extraction confidence and evidence traceability.
+- Better handling of ambiguous job requirements.
+- Secure candidate-data management.
+- Recruiter feedback and evaluation workflows.
+- Deployment monitoring and performance testing.
 
 ---
 
-⭐ *If you like this project, consider giving it a star!*
+## 13. Project Highlights
+
+- AI-assisted job description analysis.
+- Resume parsing and candidate evaluation.
+- Explainable qualification-based matching.
+- Transparent 70/30 scoring methodology.
+- Separate candidate interest assessment.
+- Candidate ranking based on job match only.
+- Streamlit-based interactive application.
+
+---
+
+## 14. Author
+
+**Mukthanjali Bonala**
+
+Aspiring Data Analyst | AI Enthusiast | AI Project Builder
+
+- GitHub: https://github.com/mukthanjali-data
+- LinkedIn: https://www.linkedin.com/in/mukthanjalibonala
+
+---
+
+## Conclusion
+
+TalentAI Scout aims to make recruitment screening more structured, transparent and efficient.
+
+By combining AI-assisted extraction, qualification-based matching, explainable scoring and separate candidate engagement assessment, it provides recruiters with a clearer way to review candidate suitability while keeping human judgment central to hiring decisions.
+
+⭐ If you find this project useful, consider giving the repository a star!
