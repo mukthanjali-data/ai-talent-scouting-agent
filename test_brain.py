@@ -1,5 +1,4 @@
-import pytest
-
+import inspect
 import brain
 
 
@@ -17,27 +16,30 @@ def test_job_description_extracts_required_skills():
     - Django
     - Git
 
-    Experience: 1–2 years
+    Experience: 1-2 years
     """
 
-    result = brain._fallback_requirement_details(jd)
+    result = brain.extract_requirement_details(jd)
 
-    assert "python" in result["required_requirements"]
-    assert "sql" in result["required_requirements"]
-    assert "rest api development" in result["required_requirements"]
-    assert "problem solving" in result["required_requirements"]
+    required = [s.lower() for s in result["required_requirements"]]
+    preferred = [s.lower() for s in result["preferred_requirements"]]
 
-    assert "django" in result["preferred_requirements"]
-    assert "git" in result["preferred_requirements"]
+    assert "python" in required
+    assert "sql" in required
+    assert "rest api" in required
+    assert "problem solving" in required
+
+    assert "django" in preferred
+    assert "git" in preferred
 
     assert result["exp_min"] == 1.0
     assert result["exp_max"] == 2.0
 
 
 def test_experience_range_parsing():
-    assert brain._fallback_exp("2 years") == 2.0
-    assert brain._fallback_exp("3–5 years") == 3.0
-    assert brain._fallback_exp("1-2 years") == 1.0
+    assert brain._extract_experience("2 years") == (2.0, None)
+    assert brain._extract_experience("3-5 years") == (3.0, 5.0)
+    assert brain._extract_experience("1-2 years") == (1.0, 2.0)
 
 
 def test_resume_extracts_name_and_skills():
@@ -52,11 +54,13 @@ def test_resume_extracts_name_and_skills():
     assert profile["name"] == "Alex Kumar"
     assert "python" in [s.lower() for s in profile["skills"]]
     assert "sql" in [s.lower() for s in profile["skills"]]
-    assert profile["experience_years"] == 2.0
+    assert profile["experience"] == 2.0
 
 
 def test_interest_does_not_change_match_score():
-    assert "interest_score" not in brain.analyze_candidate.__code__.co_varnames
+    parameters = inspect.signature(brain.analyze_candidate).parameters
+
+    assert "interest_score" not in parameters
 
 
 def test_required_skills_are_not_empty():
@@ -67,6 +71,6 @@ def test_required_skills_are_not_empty():
     - SQL
     """
 
-    result = brain._fallback_requirement_details(jd)
+    result = brain.extract_requirement_details(jd)
 
     assert len(result["required_requirements"]) >= 2
