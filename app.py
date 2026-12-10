@@ -494,6 +494,7 @@ elif page == "Job Openings":
                             )
 
                             st.success(f"Job created successfully. Job ID: {job_id}")
+                            st.rerun()
             
 
                     except Exception as exc:
@@ -776,7 +777,7 @@ elif page == "Screen Candidates":
                         for error in failed:
                             st.warning(error)
 
-                st.rerun()
+              
 
         st.divider()
         st.subheader("Existing applications for this job")
