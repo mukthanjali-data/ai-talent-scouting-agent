@@ -3,7 +3,7 @@
 Principles:
 - Match score is independent of candidate interest.
 - Missing information is not treated as negative evidence.
-- Every requirement assessment includes traceable resume evidence.
+- Requirement assessments include traceable resume evidence.
 - Experience is assessed only when the JD specifies a requirement.
 - Insufficient evidence is explicitly disclosed.
 """
@@ -18,6 +18,7 @@ try:
     import google.generativeai as genai
 except Exception:
     genai = None
+
 
 MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
 
@@ -35,7 +36,7 @@ KNOWN_SKILLS = [
     "Financial Analysis", "Accounting", "Customer Support",
     "Cybersecurity", "Networking", "Data Structures", "Algorithms",
     "MongoDB", "PostgreSQL", "MySQL", "SQLite", "Spark", "Hadoop",
-    "ETL", "Data Engineering",
+    "ETL", "Data Engineering", "Reporting",
 ]
 
 ALIASES = {
@@ -82,11 +83,14 @@ def _norm(value: Any) -> str:
 
 def _canonical_skill(value: str) -> str:
     key = _norm(value)
+
     if key in ALIASES:
         return ALIASES[key]
+
     for skill in KNOWN_SKILLS:
         if _norm(skill) == key:
             return skill
+
     return value.strip()
 
 
@@ -100,8 +104,10 @@ def _extract_skills(text: str) -> list[str]:
             + re.escape(skill)
             + r"(?![A-Za-z0-9])"
         )
+
         if re.search(pattern, source, re.I):
             canonical = _canonical_skill(skill)
+
             if canonical not in found:
                 found.append(canonical)
 
@@ -111,24 +117,39 @@ def _extract_skills(text: str) -> list[str]:
             + re.escape(alias)
             + r"(?![A-Za-z0-9])"
         )
+
         if re.search(pattern, source, re.I) and canonical not in found:
             found.append(canonical)
 
     return found
 
 
-def _extract_experience(text: str) -> tuple[float | None, float | None]:
+def _extract_experience(
+    text: str,
+) -> tuple[float | None, float | None]:
+    """Extract an experience minimum and optional maximum."""
     source = _text(text)
 
     patterns = [
-        r"(?:minimum|min\.?|at least)\s*(\d+(?:\.\d+)?)\s*(?:\+\s*)?(?:years?|yrs?)",
-        r"(\d+(?:\.\d+)?)\s*(?:-|–|—|to)\s*(\d+(?:\.\d+)?)\s*(?:years?|yrs?)",
-        r"(\d+(?:\.\d+)?)\s*\+\s*(?:years?|yrs?)",
-        r"(\d+(?:\.\d+)?)\s*(?:years?|yrs?)\s+(?:of\s+)?experience",
+        (
+            r"(?:minimum|min\.?|at least)\s*"
+            r"(\d+(?:\.\d+)?)\s*(?:\+\s*)?(?:years?|yrs?)"
+        ),
+        (
+            r"(\d+(?:\.\d+)?)\s*(?:-|–|—|to)\s*"
+            r"(\d+(?:\.\d+)?)\s*(?:years?|yrs?)"
+        ),
+        (
+            r"(\d+(?:\.\d+)?)\s*\+\s*(?:years?|yrs?)"
+        ),
+        (
+            r"(\d+(?:\.\d+)?)\s*(?:years?|yrs?)"
+        ),
     ]
 
     for index, pattern in enumerate(patterns):
         match = re.search(pattern, source, re.I)
+
         if not match:
             continue
 
@@ -142,7 +163,9 @@ def _extract_experience(text: str) -> tuple[float | None, float | None]:
     return None, None
 
 
-def _section_requirements(jd_text: str) -> tuple[list[str], list[str]]:
+def _section_requirements(
+    jd_text: str,
+) -> tuple[list[str], list[str]]:
     required = []
     preferred = []
     section = "required"
@@ -159,6 +182,7 @@ def _section_requirements(jd_text: str) -> tuple[list[str], list[str]]:
             low,
         ):
             section = "preferred"
+
             line = re.sub(
                 r"^.*?\b(?:preferred(?: skills| qualifications)?|"
                 r"desirable(?: skills)?|good to have|nice to have)\b"
@@ -167,6 +191,7 @@ def _section_requirements(jd_text: str) -> tuple[list[str], list[str]]:
                 line,
                 flags=re.I,
             )
+
             if not line.strip():
                 continue
 
@@ -175,6 +200,7 @@ def _section_requirements(jd_text: str) -> tuple[list[str], list[str]]:
             low,
         ):
             section = "required"
+
             line = re.sub(
                 r"^.*?\b(?:required(?: skills| qualifications)?|"
                 r"mandatory(?: skills| qualifications)?|must have|"
@@ -183,11 +209,13 @@ def _section_requirements(jd_text: str) -> tuple[list[str], list[str]]:
                 line,
                 flags=re.I,
             )
+
             if not line.strip():
                 continue
 
         if re.match(
-            r"^(responsibilities|what you will do|benefits|about us|company overview)\b",
+            r"^(responsibilities|what you will do|benefits|about us|"
+            r"company overview)\b",
             line,
             re.I,
         ):
@@ -197,11 +225,26 @@ def _section_requirements(jd_text: str) -> tuple[list[str], list[str]]:
         if section == "ignore":
             continue
 
-        cleaned = re.sub(r"^\s*(?:[-*•▪]|\d+[.)])\s*", "", line)
+        # Do not treat generic introductory sentences as requirements.
+        if re.match(
+            r"^(we are looking for|we are seeking|"
+            r"we seek|about the role|job summary)\b",
+            line,
+            re.I,
+        ):
+            continue
+
+        cleaned = re.sub(
+            r"^\s*(?:[-*•▪]|\d+[.)])\s*",
+            "",
+            line,
+        )
+
         if len(cleaned) < 2:
             continue
 
         skills = _extract_skills(cleaned)
+
         candidates = skills or (
             [cleaned]
             if re.search(
@@ -241,12 +284,14 @@ def extract_requirement_details(jd_text: str) -> dict:
             line,
             re.I,
         )
+
         if match:
             role = match.group(1).strip()
             break
 
     if role == "Not identified":
         first = source.splitlines()[0].strip()
+
         if len(first) <= 90 and not re.search(
             r"\b(experience|required|responsibilities)\b",
             first,
@@ -270,17 +315,42 @@ def extract_requirements(jd_text: str) -> list[str]:
     return extract_requirement_details(jd_text)["required_requirements"]
 
 
-def _extract_name(text: str, filename: str | None = None) -> str:
+def _extract_name(
+    text: str,
+    filename: str | None = None,
+) -> str:
     lines = [
         line.strip()
         for line in _preserve_lines(text).splitlines()
         if line.strip()
     ]
 
+    # First check explicit name labels.
+    for line in lines[:10]:
+        match = re.match(
+            r"^(?:candidate\s+)?name\s*[:\-]\s*(.+)$",
+            line,
+            re.I,
+        )
+
+        if match:
+            name = match.group(1).strip()
+
+            if (
+                len(name) <= 55
+                and re.fullmatch(r"[A-Za-z][A-Za-z .'-]+", name)
+            ):
+                return name
+
+    # Otherwise look for a likely name near the top.
     for line in lines[:5]:
         if (
             len(line) <= 55
-            and not re.search(r"@|\d{3}|resume|curriculum vitae|profile", line, re.I)
+            and not re.search(
+                r"@|\d{3}|resume|curriculum vitae|profile",
+                line,
+                re.I,
+            )
             and len(line.split()) in (2, 3, 4)
             and re.fullmatch(r"[A-Za-z][A-Za-z .'-]+", line)
         ):
@@ -297,23 +367,35 @@ def _extract_name(text: str, filename: str | None = None) -> str:
     return "Candidate"
 
 
-def _extract_experience_years(text: str) -> float | None:
+def _extract_experience_years(
+    text: str,
+) -> float | None:
     source = _text(text)
 
     patterns = [
-        r"(?:total\s+)?experience\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*(?:\+\s*)?(?:years?|yrs?)",
-        r"(\d+(?:\.\d+)?)\s*(?:\+\s*)?(?:years?|yrs?)\s+(?:of\s+)?experience",
+        (
+            r"(?:total\s+)?experience\s*[:\-]?\s*"
+            r"(\d+(?:\.\d+)?)\s*(?:\+\s*)?(?:years?|yrs?)"
+        ),
+        (
+            r"(\d+(?:\.\d+)?)\s*(?:\+\s*)?"
+            r"(?:years?|yrs?)\s+(?:of\s+)?experience"
+        ),
     ]
 
     for pattern in patterns:
         match = re.search(pattern, source, re.I)
+
         if match:
             return float(match.group(1))
 
     return None
 
 
-def extract_candidate_profile(resume_text: str, filename: str | None = None) -> dict:
+def extract_candidate_profile(
+    resume_text: str,
+    filename: str | None = None,
+) -> dict:
     """Extract profile details explicitly present in resume text."""
     source = _preserve_lines(resume_text)
 
@@ -325,23 +407,47 @@ def extract_candidate_profile(resume_text: str, filename: str | None = None) -> 
         source,
         re.I,
     )
-    phone_match = re.search(r"(?:\+?\d[\d ()-]{7,}\d)", source)
+
+    phone_match = re.search(
+        r"(?:\+?\d[\d ()-]{7,}\d)",
+        source,
+    )
 
     location = None
     notice = None
     expected_ctc = None
 
     for line in source.splitlines()[:20]:
-        if re.search(r"\b(location|based in|address)\s*[:\-]", line, re.I):
-            location = re.split(r"[:\-]", line, maxsplit=1)[-1].strip()
+        if re.search(
+            r"\b(location|based in|address)\s*[:\-]",
+            line,
+            re.I,
+        ):
+            location = re.split(
+                r"[:\-]",
+                line,
+                maxsplit=1,
+            )[-1].strip()
             break
 
     for line in source.splitlines():
         if re.search(r"notice\s*period", line, re.I):
-            notice = re.split(r"[:\-]", line, maxsplit=1)[-1].strip()
+            notice = re.split(
+                r"[:\-]",
+                line,
+                maxsplit=1,
+            )[-1].strip()
 
-        if re.search(r"expected\s*(?:ctc|salary|package)", line, re.I):
-            expected_ctc = re.split(r"[:\-]", line, maxsplit=1)[-1].strip()
+        if re.search(
+            r"expected\s*(?:ctc|salary|package)",
+            line,
+            re.I,
+        ):
+            expected_ctc = re.split(
+                r"[:\-]",
+                line,
+                maxsplit=1,
+            )[-1].strip()
 
     return {
         "name": _extract_name(source, filename),
@@ -353,7 +459,8 @@ def extract_candidate_profile(resume_text: str, filename: str | None = None) -> 
         "email": email_match.group(0) if email_match else None,
         "phone": phone_match.group(0).strip() if phone_match else None,
         "extraction_warning": (
-            "Automated extraction. Verify all profile details against the original resume."
+            "Automated extraction. Verify all profile details "
+            "against the original resume."
         ),
         "source_file": filename or "Pasted resume text",
         "resume_text": source,
@@ -380,6 +487,7 @@ def _candidate_skill_list(candidate: dict) -> list[str]:
 
     for skill in skills or []:
         value = _canonical_skill(str(skill).strip())
+
         if value and value not in normalized:
             normalized.append(value)
 
@@ -390,7 +498,10 @@ def _candidate_skill_list(candidate: dict) -> list[str]:
     return normalized
 
 
-def _find_evidence(text: str, requirement: str) -> str:
+def _find_evidence(
+    text: str,
+    requirement: str,
+) -> str:
     """Return the actual resume line supporting a requirement."""
     req_norm = _norm(requirement)
 
@@ -401,7 +512,9 @@ def _find_evidence(text: str, requirement: str) -> str:
         line_norm = _norm(line)
 
         if re.search(
-            r"(?<![a-z0-9])" + re.escape(req_norm) + r"(?![a-z0-9])",
+            r"(?<![a-z0-9])"
+            + re.escape(req_norm)
+            + r"(?![a-z0-9])",
             line_norm,
         ):
             return line[:350]
@@ -414,7 +527,11 @@ def _experience_points(
     exp_min: float | None,
     exp_max: float | None,
 ) -> float | None:
-    if candidate_exp is None or candidate_exp == "" or exp_min is None:
+    if (
+        candidate_exp is None
+        or candidate_exp == ""
+        or exp_min is None
+    ):
         return None
 
     try:
@@ -426,7 +543,10 @@ def _experience_points(
         return 30.0
 
     if years < exp_min:
-        return max(0.0, min(30.0, 30.0 * years / exp_min))
+        return max(
+            0.0,
+            min(30.0, 30.0 * years / exp_min),
+        )
 
     return 30.0
 
@@ -437,7 +557,7 @@ def analyze_candidate(
     exp_range: tuple,
     role: str = "Not identified",
 ) -> dict:
-    """Evaluate a candidate with explicit evidence and assessment coverage."""
+    """Evaluate a candidate with evidence and assessment coverage."""
     if not isinstance(candidate, dict):
         raise TypeError("candidate must be a dictionary")
 
@@ -450,7 +570,9 @@ def analyze_candidate(
     )
 
     if not required:
-        raise ValueError("No mandatory requirements were identified.")
+        raise ValueError(
+            "No mandatory requirements were identified."
+        )
 
     try:
         exp_min, exp_max = exp_range
@@ -480,24 +602,33 @@ def analyze_candidate(
             status = "matched"
             matched.append(req)
             requirement_points += points_per_requirement
-            evidence = evidence or (
-                "Listed in the structured candidate profile; "
-                "verify against the original resume."
-            )
+
+            if not evidence:
+                evidence = (
+                    "Listed in the structured candidate profile; "
+                    "verify against the original resume."
+                )
 
         else:
             tokens = [
-                token for token in req_norm.split()
+                token
+                for token in req_norm.split()
                 if len(token) > 3
             ]
 
-            candidate_text = " ".join(normalized_skills) + " " + _norm(evidence_text)
+            candidate_text = (
+                " ".join(normalized_skills)
+                + " "
+                + _norm(evidence_text)
+            )
 
             related = (
                 len(tokens) > 1
                 and any(
                     re.search(
-                        r"(?<![a-z0-9])" + re.escape(token) + r"(?![a-z0-9])",
+                        r"(?<![a-z0-9])"
+                        + re.escape(token)
+                        + r"(?![a-z0-9])",
                         candidate_text,
                     )
                     for token in tokens
@@ -507,12 +638,21 @@ def analyze_candidate(
             if related:
                 status = "partial"
                 partial.append(req)
-                requirement_points += points_per_requirement * 0.5
-                evidence = "Related terminology found. Recruiter verification required."
+                requirement_points += (
+                    points_per_requirement * 0.5
+                )
+                evidence = (
+                    "Related terminology found. "
+                    "Recruiter verification required."
+                )
+
             else:
                 status = "not_evidenced"
                 missing.append(req)
-                evidence = "No supporting evidence identified in the supplied resume."
+                evidence = (
+                    "No supporting evidence identified "
+                    "in the supplied resume."
+                )
 
         details.append({
             "requirement": req,
@@ -524,35 +664,36 @@ def analyze_candidate(
 
     if has_exp_requirement:
         exp_points = _experience_points(
-            candidate.get("experience", candidate.get("experience_years")),
+            candidate.get(
+                "experience",
+                candidate.get("experience_years"),
+            ),
             exp_min,
             exp_max,
         )
 
         if exp_points is None:
-            # Experience is unknown, not zero.
-            known_points = requirement_points
-            possible_points = 70.0
-            score = (
-                (known_points / possible_points) * 70.0
-                if possible_points
-                else 0.0
-            )
+            # Unknown experience is not treated as zero.
+            score = requirement_points
             assessment_status = "incomplete"
+
         else:
             score = requirement_points + exp_points
             assessment_status = "complete"
 
         breakdown = {
             "requirements": round(requirement_points, 2),
-            "experience": round(exp_points, 2) if exp_points is not None else None,
+            "experience": (
+                round(exp_points, 2)
+                if exp_points is not None
+                else None
+            ),
             "total_possible": 100,
         }
 
     else:
         exp_points = None
-        # Do not convert a limited set of criteria into a misleading 100%.
-        score = (requirement_points / 70.0) * 70.0
+        score = requirement_points
         assessment_status = "complete"
 
         breakdown = {
@@ -561,13 +702,17 @@ def analyze_candidate(
             "total_possible": 70,
         }
 
-    score = round(max(0.0, min(100.0, score)), 2)
+    score = round(
+        max(0.0, min(100.0, score)),
+        2,
+    )
 
     if assessment_status == "incomplete":
         note = (
             "Assessment incomplete: the resume did not provide enough "
             "information to assess the stated experience requirement. "
-            "The displayed score reflects the available requirement evidence only."
+            "The displayed score reflects the available requirement "
+            "evidence only."
         )
     else:
         note = (
@@ -591,14 +736,21 @@ def analyze_candidate(
             "matched_requirements": len(matched),
             "partial_requirements": len(partial),
             "not_evidenced_requirements": len(missing),
-            "experience_assessed": exp_points is not None if has_exp_requirement else False,
+            "experience_assessed": (
+                exp_points is not None
+                if has_exp_requirement
+                else False
+            ),
         },
         "recruiter_note": note,
         "role": role or "Not identified",
     }
 
 
-def analyze(jd_text: str, resume_text: str) -> dict:
+def analyze(
+    jd_text: str,
+    resume_text: str,
+) -> dict:
     jd = extract_requirement_details(jd_text)
     profile = extract_candidate_profile(resume_text)
 
@@ -633,12 +785,22 @@ def _fallback_interest(answer: str) -> dict:
     text = answer.lower()
 
     negative = (
-        "not interested", "not open", "no", "unwilling",
-        "cannot", "unable",
+        "not interested",
+        "not open",
+        "no",
+        "unwilling",
+        "cannot",
+        "unable",
     )
+
     positive = (
-        "interested", "open to", "yes", "excited",
-        "willing", "available", "looking forward",
+        "interested",
+        "open to",
+        "yes",
+        "excited",
+        "willing",
+        "available",
+        "looking forward",
     )
 
     has_negative = any(term in text for term in negative)
@@ -670,7 +832,7 @@ def ai_assess_interest(
     answer: str,
     history: list | None = None,
 ) -> dict:
-    """Qualitative assessment of an actual candidate response only."""
+    """Assess an actual candidate response, not candidate suitability."""
     clean_answer = _text(answer).strip()
 
     if not clean_answer:
@@ -682,7 +844,10 @@ def ai_assess_interest(
         return fallback
 
     try:
-        genai.configure(api_key=os.getenv("GEMINI_API_KEY"))
+        genai.configure(
+            api_key=os.getenv("GEMINI_API_KEY")
+        )
+
         model = genai.GenerativeModel(MODEL_NAME)
 
         prompt = (
@@ -695,46 +860,55 @@ def ai_assess_interest(
             f"Candidate: {candidate_name}\n"
             f"Question: {question}\n"
             f"Response: {clean_answer}\n"
-            f"Previous conversation: {json.dumps(history or [], ensure_ascii=False)[:3000]}"
+            f"Previous conversation: "
+            f"{json.dumps(history or [], ensure_ascii=False)[:3000]}"
         )
 
         response = model.generate_content(prompt)
         raw = (getattr(response, "text", "") or "").strip()
-        raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.I)
+
+        raw = re.sub(
+            r"^```(?:json)?\s*|\s*```$",
+            "",
+            raw,
+            flags=re.I,
+        )
 
         parsed = json.loads(raw)
 
-        sentiment = str(parsed.get("sentiment", "neutral")).lower()
+        sentiment = str(
+            parsed.get("sentiment", "neutral")
+        ).lower()
 
-        if sentiment not in {"positive", "neutral", "negative", "mixed"}:
+        if sentiment not in {
+            "positive",
+            "neutral",
+            "negative",
+            "mixed",
+        }:
             sentiment = "neutral"
 
-        delta = max(-10, min(10, int(parsed.get("interest_delta", 0))))
+        try:
+            delta = int(parsed.get("interest_delta", 0))
+        except (TypeError, ValueError):
+            delta = 0
+
+        delta = max(-10, min(10, delta))
+
+        followup = str(
+            parsed.get(
+                "ai_followup",
+                "Thank you for sharing. Could you clarify any conditions "
+                "or details that are important to your decision?",
+            )
+        )
 
         return {
             "sentiment": sentiment,
             "interest_delta": delta,
-            "ai_followup": str(
-                parsed.get("ai_followup")
-                or "Thank you. Is there anything else you would like to clarify?"
-            )[:500],
-            "assessment_method": "Gemini",
+            "ai_followup": followup,
+            "assessment_method": "Gemini AI",
         }
 
     except Exception:
         return fallback
-
-
-def interest_score(
-    candidate_name: str,
-    question: str,
-    answer: str,
-    history: list | None = None,
-) -> dict:
-    """Backward-compatible interest assessment alias."""
-    return ai_assess_interest(
-        candidate_name,
-        question,
-        answer,
-        history,
-    )
