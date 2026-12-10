@@ -35,6 +35,8 @@ from sqlalchemy.orm import (
     mapped_column,
     relationship,
     sessionmaker,
+    joinedload,
+    selectinload,
 )
 
 
@@ -208,7 +210,7 @@ class Candidate(Base):
 
 
 # ---------------------------------------------------------------------
-# Applications: connects one candidate to one job
+# Applications
 # ---------------------------------------------------------------------
 
 class Application(Base):
@@ -598,7 +600,6 @@ def create_or_get_candidate(
             session.add(candidate)
             session.flush()
         else:
-            # Refresh available information without erasing existing data.
             candidate.name = name.strip() or candidate.name
             candidate.phone = phone or candidate.phone
             candidate.location = location or candidate.location
@@ -610,7 +611,9 @@ def create_or_get_candidate(
             )
             candidate.notice_period = notice_period or candidate.notice_period
             candidate.expected_ctc = expected_ctc or candidate.expected_ctc
-            candidate.resume_filename = resume_filename or candidate.resume_filename
+            candidate.resume_filename = (
+                resume_filename or candidate.resume_filename
+            )
             candidate.resume_text = resume_text or candidate.resume_text
             candidate.source = source or candidate.source
             candidate.profile_data = profile_data or candidate.profile_data
@@ -702,17 +705,36 @@ def create_application(
 
 
 def get_application(application_id: int) -> Application | None:
+    """Get one application with its related records loaded."""
     with session_scope() as session:
-        return session.get(Application, application_id)
+        statement = (
+            select(Application)
+            .options(
+                joinedload(Application.candidate),
+                joinedload(Application.job),
+                selectinload(Application.interviews),
+                joinedload(Application.offer),
+            )
+            .where(Application.id == application_id)
+        )
+        return session.scalars(statement).unique().one_or_none()
 
 
 def list_applications(
     job_id: int | None = None,
     status: str | None = None,
 ) -> list[Application]:
+    """List applications with relationships loaded before session closes."""
     with session_scope() as session:
-        statement = select(Application).order_by(
-            Application.applied_at.desc()
+        statement = (
+            select(Application)
+            .options(
+                joinedload(Application.candidate),
+                joinedload(Application.job),
+                selectinload(Application.interviews),
+                joinedload(Application.offer),
+            )
+            .order_by(Application.applied_at.desc())
         )
 
         if job_id is not None:
@@ -725,7 +747,7 @@ def list_applications(
                 Application.status == status
             )
 
-        return list(session.scalars(statement).all())
+        return list(session.scalars(statement).unique().all())
 
 
 def update_application(
@@ -824,10 +846,11 @@ def list_interviews(application_id: int) -> list[Interview]:
     with session_scope() as session:
         statement = (
             select(Interview)
+            .options(joinedload(Interview.application))
             .where(Interview.application_id == application_id)
             .order_by(Interview.scheduled_at)
         )
-        return list(session.scalars(statement).all())
+        return list(session.scalars(statement).unique().all())
 
 
 def update_interview(
@@ -914,11 +937,12 @@ def create_or_update_offer(
 
 def get_offer(application_id: int) -> Offer | None:
     with session_scope() as session:
-        return session.scalar(
-            select(Offer).where(
-                Offer.application_id == application_id
-            )
+        statement = (
+            select(Offer)
+            .options(joinedload(Offer.application))
+            .where(Offer.application_id == application_id)
         )
+        return session.scalars(statement).unique().one_or_none()
 
 
 # ---------------------------------------------------------------------
