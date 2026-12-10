@@ -18,6 +18,7 @@ __pypackages__/
 .env
 .env.*
 !.env.example
+.envrc
 .streamlit/secrets.toml
 .streamlit/credentials.toml
 .pypirc
@@ -74,11 +75,10 @@ ipython_config.py
 # Logs and databases
 *.log
 local_settings.py
-db.sqlite3
-db.sqlite3-journal
-
-# Streamlit local files
-.streamlit/credentials.toml
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite3-journal
 
 # TalentAI Scout generated files
 uploads/
@@ -86,8 +86,6 @@ exports/
 temp/
 tmp/
 *.tmp
-
-# Generated reports (keep source examples in docs/)
 generated_reports/
 
 # OS files
