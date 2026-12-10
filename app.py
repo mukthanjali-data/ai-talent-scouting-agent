@@ -1,66 +1,70 @@
-"""TalentAI Scout — Streamlit user interface."""
+"""TalentAI Scout — recruiter workspace and recruitment management."""
+
 from __future__ import annotations
 
 import csv
-import hashlib
 import io
 import json
 import os
+from datetime import datetime, time
 from typing import Any
 
 import streamlit as st
 from docx import Document
 from pypdf import PdfReader
 
-from brain import (
-    INTEREST_QUESTIONS,
-    ai_assess_interest,
-    analyze,
-    analyze_candidate,
-    extract_candidate_profile,
-    extract_requirement_details,
-    gemini_available,
+import database as db
+from brain import analyze_candidate, extract_candidate_profile, extract_requirement_details
+
+
+# ---------------------------------------------------------------------
+# Page configuration
+# ---------------------------------------------------------------------
+
+st.set_page_config(
+    page_title="TalentAI Scout",
+    page_icon="🤖",
+    layout="wide",
 )
 
-
-st.set_page_config(page_title="TalentAI Scout", page_icon="🤖", layout="wide")
 st.markdown(
     """
     <style>
-    .stApp {background-color:#0f172a;}
-    section[data-testid="stSidebar"] {background-color:#1e293b;}
-    div[data-testid="stMetric"] {background-color:#1e293b;padding:12px;border-radius:10px;}
-    button[kind="primary"] {background:#4f46e5 !important;color:white !important;}
+    .stApp { background: #0f172a; }
+    section[data-testid="stSidebar"] { background: #172338; }
+    div[data-testid="stMetric"] {
+        background: #1e293b;
+        padding: 14px;
+        border-radius: 10px;
+    }
+    div[data-testid="stMetric"] label { color: #cbd5e1; }
+    .block-container { padding-top: 2rem; }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
 
-# ------------------------------- State ------------------------------------
-DEFAULTS = {
-    "results": [],
-    "jd_cache": "",
-    "jd_details": {},
-    "chat_step": {},
-    "chat_history": {},
-    "interest_scores": {},
-    "active_chat": None,
-    "eval_result": None,
-    "eval_interest": None,
-}
-for state_key, default_value in DEFAULTS.items():
-    if state_key not in st.session_state:
-        st.session_state[state_key] = default_value
+# ---------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------
+
+def safe_list(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        return [str(x).strip() for x in value if str(x).strip()]
+    if isinstance(value, str):
+        return [x.strip() for x in value.split(",") if x.strip()]
+    return []
 
 
-# ------------------------------- Helpers ----------------------------------
-def display_value(value: Any) -> str:
-    return "Not provided" if value is None or value == "" else str(value)
+def display(value: Any) -> str:
+    return str(value) if value not in (None, "") else "Not provided"
 
 
 def display_experience(value: Any) -> str:
-    if value is None or value == "":
+    if value is None:
         return "Not provided"
     try:
         return f"{float(value):g} years"
@@ -68,488 +72,1274 @@ def display_experience(value: Any) -> str:
         return str(value)
 
 
-def safe_list(value: Any) -> list[str]:
-    if value is None:
-        return []
-    if isinstance(value, (list, tuple)):
-        return [str(item) for item in value if str(item).strip()]
-    if isinstance(value, str):
-        return [part.strip() for part in value.split(",") if part.strip()]
-    return []
-
-
-def make_candidate_id(candidate: dict, index: int = 0) -> str:
-    source = str(candidate.get("source_file") or candidate.get("source") or "candidate")
-    identity = f"{candidate.get('name', 'Candidate')}|{source}|{index}"
-    return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
-
-
 def read_file(uploaded_file) -> str:
-    """Read supported PDF, DOCX and TXT files; raise clear errors."""
+    """Extract text from PDF, DOCX or TXT resumes and job descriptions."""
     if uploaded_file is None:
         return ""
+
     extension = os.path.splitext(uploaded_file.name)[1].lower()
+
     try:
         uploaded_file.seek(0)
+
         if extension == ".pdf":
             reader = PdfReader(uploaded_file)
+
             if reader.is_encrypted:
-                raise ValueError("PDF is password-protected. Upload an unlocked PDF.")
-            content = "\n".join(page.extract_text() or "" for page in reader.pages).strip()
-            if not content:
-                raise ValueError("No selectable text found. The PDF may be scanned; OCR is not included.")
-            return content
-        if extension == ".docx":
+                raise ValueError("This PDF is password-protected.")
+
+            content = "\n".join(
+                page.extract_text() or "" for page in reader.pages
+            ).strip()
+
+        elif extension == ".docx":
             document = Document(uploaded_file)
-            parts = [p.text.strip() for p in document.paragraphs if p.text.strip()]
+            parts = [
+                paragraph.text.strip()
+                for paragraph in document.paragraphs
+                if paragraph.text.strip()
+            ]
+
             for table in document.tables:
                 for row in table.rows:
-                    cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
+                    cells = [
+                        cell.text.strip()
+                        for cell in row.cells
+                        if cell.text.strip()
+                    ]
                     if cells:
                         parts.append(" | ".join(cells))
+
             content = "\n".join(parts).strip()
-            if not content:
-                raise ValueError("No readable text found in the DOCX file.")
-            return content
-        if extension == ".txt":
-            raw = uploaded_file.getvalue()
-            try:
-                content = raw.decode("utf-8-sig")
-            except UnicodeDecodeError:
-                content = raw.decode("latin-1")
-            if not content.strip():
-                raise ValueError("The TXT file is empty.")
-            return content.strip()
-        raise ValueError("Unsupported file type. Use PDF, DOCX or TXT.")
+
+        elif extension == ".txt":
+            content = uploaded_file.getvalue().decode(
+                "utf-8-sig", errors="replace"
+            ).strip()
+
+        else:
+            raise ValueError("Supported formats: PDF, DOCX and TXT.")
+
+        if not content:
+            raise ValueError(
+                "No readable text found. Scanned PDFs may require OCR."
+            )
+
+        return content
+
     except Exception as exc:
-        raise ValueError(f"Could not read {uploaded_file.name}: {exc}") from exc
+        raise ValueError(f"{uploaded_file.name}: {exc}") from exc
 
 
 def load_demo_candidates() -> list[dict]:
-    """Load candidates.json and label every record as synthetic demo data."""
+    """Load synthetic profiles, clearly separated from real applicants."""
     path = os.path.join(os.path.dirname(__file__), "candidates.json")
+
     if not os.path.isfile(path):
-        raise FileNotFoundError("candidates.json was not found in the app repository.")
+        raise FileNotFoundError("candidates.json was not found.")
+
     with open(path, "r", encoding="utf-8") as file:
         data = json.load(file)
+
     if isinstance(data, dict):
         data = data.get("candidates", data.get("profiles", []))
+
     if not isinstance(data, list):
-        raise ValueError("candidates.json must contain a list or a 'candidates' list.")
+        raise ValueError("Invalid candidates.json format.")
+
     output = []
+
     for index, item in enumerate(data):
         if not isinstance(item, dict):
             continue
+
         candidate = dict(item)
         candidate.setdefault("name", f"Demo Candidate {index + 1}")
-        candidate.setdefault("skills", [])
-        candidate["source_file"] = "candidates.json (synthetic demo data)"
+        candidate["source_file"] = "candidates.json"
         candidate["source_type"] = "Synthetic demonstration data"
+        candidate["is_synthetic"] = True
+
         output.append(candidate)
+
     return output
 
 
-def reset_interest_state() -> None:
-    st.session_state.chat_step = {}
-    st.session_state.chat_history = {}
-    st.session_state.interest_scores = {}
-    st.session_state.active_chat = None
+def score_scale_for_job(job) -> float:
+    """The scoring engine uses 70 points without an experience criterion."""
+    if job.experience_min is None and job.experience_max is None:
+        return 70.0
+    return 100.0
 
 
-def build_csv(results: list[dict]) -> bytes:
+def get_score_label(application) -> str:
+    if application.match_score is None:
+        return "Not assessed"
+
+    scale = application.score_scale or 100
+    return f"{application.match_score:.1f} / {scale:.0f} points"
+
+
+def export_applications(applications) -> bytes:
     output = io.StringIO()
+
     fields = [
-        "rank", "candidate_id", "name", "source", "job_match_score",
-        "interest_indicator", "experience", "location", "notice_period",
-        "expected_ctc", "matched_requirements", "partial_requirements",
-        "missing_requirements", "requirement_evidence", "score_breakdown", "recruiter_note",
+        "Candidate",
+        "Email",
+        "Phone",
+        "Job",
+        "Status",
+        "Match score",
+        "Score scale",
+        "Assessment status",
+        "Experience",
+        "Location",
+        "Source",
     ]
+
     writer = csv.DictWriter(output, fieldnames=fields)
     writer.writeheader()
-    for rank, item in enumerate(results, 1):
+
+    for application in applications:
+        candidate = application.candidate
+        job = application.job
+
         writer.writerow({
-            "rank": rank,
-            "candidate_id": item.get("candidate_id", ""),
-            "name": item.get("name", "Candidate"),
-            "source": item.get("source_file", "Not provided"),
-            "job_match_score": item.get("match_score", ""),
-            "interest_indicator": item.get("interest_score") if item.get("interest_score") is not None else "Not assessed",
-            "experience": display_value(item.get("experience")),
-            "location": display_value(item.get("location")),
-            "notice_period": display_value(item.get("notice_period")),
-            "expected_ctc": display_value(item.get("expected_ctc")),
-            "matched_requirements": "; ".join(safe_list(item.get("matched"))),
-            "partial_requirements": "; ".join(safe_list(item.get("partial"))),
-            "missing_requirements": "; ".join(safe_list(item.get("missing"))),
-            "requirement_evidence": json.dumps(item.get("requirement_details", []), ensure_ascii=False),
-            "score_breakdown": json.dumps(item.get("score_breakdown", {}), ensure_ascii=False),
-            "recruiter_note": item.get("note", ""),
+            "Candidate": candidate.name,
+            "Email": candidate.email or "",
+            "Phone": candidate.phone or "",
+            "Job": job.title,
+            "Status": application.status,
+            "Match score": application.match_score,
+            "Score scale": application.score_scale,
+            "Assessment status": application.assessment_status,
+            "Experience": candidate.experience_years,
+            "Location": candidate.location or "",
+            "Source": candidate.source or "",
         })
+
     return output.getvalue().encode("utf-8-sig")
 
 
-def score_breakdown(breakdown: dict) -> None:
-    st.write(f"**Mandatory requirements:** {breakdown.get('skills', 0)} / {70 if breakdown.get('experience') is not None else 100} points")
-    if breakdown.get("experience") is None:
-        st.write("**Experience:** Not included; mandatory requirements were normalized to 100.")
-    else:
-        st.write(f"**Explicit experience:** {breakdown.get('experience')} / 30 points")
+def get_job_options():
+    return db.list_jobs()
 
 
-def show_requirement_details(details: list[dict]) -> None:
-    if not details:
-        st.info("No requirement-level evidence was returned.")
-        return
-    for detail in details:
-        status = str(detail.get("status", "missing")).lower()
-        icon = {"matched": "✅", "partial": "🟡", "missing": "⚪"}.get(status, "⚪")
-        st.markdown(f"**{icon} {detail.get('requirement', 'Requirement')}** — {status.title()}")
-        evidence = detail.get("evidence")
-        if evidence:
-            st.caption(f"Evidence note: {evidence}")
-        elif status == "missing":
-            st.caption("No supporting evidence was identified in the supplied candidate data.")
+def get_application_options(job_id=None):
+    return db.list_applications(job_id=job_id)
 
 
-def render_interest_assessment(candidate_id: str, candidate_name: str) -> None:
-    """Collect actual responses; interest never enters the ranking calculation."""
-    st.markdown("#### Separate candidate interest assessment")
-    st.caption("Only submit responses actually provided by the candidate. This indicator does not affect job-match score or rank.")
-    questions = [str(q) for q in INTEREST_QUESTIONS]
-    if not questions:
-        st.warning("No interest questions are configured.")
-        return
-    step = st.session_state.chat_step.get(candidate_id, 0)
-    history = st.session_state.chat_history.get(candidate_id, [])
-    if history:
-        with st.expander("View recorded candidate responses"):
-            for entry in history:
-                st.write(f"**Q:** {entry['question']}")
-                st.write(f"**A:** {entry['answer']}")
-                st.caption(f"Assessment: {entry.get('sentiment', 'Not assessed')}")
-                st.write(f"Follow-up: {entry.get('followup', '')}")
-    if step >= len(questions):
-        score = st.session_state.interest_scores.get(candidate_id)
-        if score is not None:
-            st.metric("Separate interest indicator", f"{score}/100")
-        st.success("Configured interest questions have been completed.")
-        if st.button("Restart interest questions", key=f"restart_interest_{candidate_id}"):
-            st.session_state.chat_step[candidate_id] = 0
-            st.session_state.chat_history[candidate_id] = []
-            st.session_state.interest_scores.pop(candidate_id, None)
-            st.rerun()
-        return
-    question = questions[step]
-    st.write(f"**Question {step + 1} of {len(questions)}:** {question}")
-    with st.form(f"interest_form_{candidate_id}_{step}", clear_on_submit=True):
-        answer = st.text_area("Candidate's actual response", placeholder="Enter the response given by the candidate...")
-        submitted = st.form_submit_button("Submit response", type="primary")
-    if submitted:
-        if not answer.strip():
-            st.warning("Enter the candidate's response before submitting.")
-        else:
-            try:
-                assessment = ai_assess_interest(candidate_name, question, answer.strip(), history)
-                previous = st.session_state.interest_scores.get(candidate_id, 50)
-                delta = max(-10, min(10, int(assessment.get("interest_delta", 0))))
-                current = max(0, min(100, previous + delta))
-                history.append({
-                    "question": question,
-                    "answer": answer.strip(),
-                    "sentiment": assessment.get("sentiment", "neutral"),
-                    "followup": assessment.get("ai_followup", "Thank you for sharing."),
-                })
-                st.session_state.chat_history[candidate_id] = history
-                st.session_state.chat_step[candidate_id] = step + 1
-                st.session_state.interest_scores[candidate_id] = current
-                for result in st.session_state.results:
-                    if result.get("candidate_id") == candidate_id:
-                        result["interest_score"] = current
-                st.success(f"Response recorded. Separate interest indicator: {current}/100.")
-                st.caption(f"Assessment method: {assessment.get('assessment_method', 'Fallback')}")
-                st.write(assessment.get("ai_followup", "Thank you for sharing."))
-                st.rerun()
-            except Exception as exc:
-                st.error(f"Interest assessment failed: {exc}")
+def show_match_evidence(application):
+    st.markdown("#### Match assessment")
 
+    if application.match_score is not None:
+        st.metric("Job Match Score", get_score_label(application))
 
-def show_candidate_result(item: dict, rank: int | None = None) -> None:
-    candidate_id = item["candidate_id"]
-    interest = f"{item['interest_score']}/100" if item.get("interest_score") is not None else "Not assessed"
-    heading = f"{('#' + str(rank) + ' ') if rank else ''}{item.get('name', 'Candidate')} | Job Match: {item.get('match_score', 0):.1f}%"
-    with st.expander(heading, expanded=(rank == 1)):
-        col1, col2, col3 = st.columns(3)
-        col1.metric("Job Match Score", f"{item.get('match_score', 0):.1f}%")
-        col2.metric("Interest (separate)", interest)
-        col3.metric("Experience", display_experience(item.get("experience")))
-        st.write("**Source:**", item.get("source_file", "Not provided"))
-        if item.get("source_type") == "Synthetic demonstration data":
-            st.warning("Synthetic demonstration profile — not a real applicant or resume.")
-        st.write("**Recruiter insight**")
-        st.write(item.get("note", "No explanation available."))
-        left, right = st.columns(2)
-        with left:
-            st.write("**Matched requirements**")
-            st.write(", ".join(safe_list(item.get("matched"))) or "None identified")
-            st.write("**Partial requirements**")
-            st.write(", ".join(safe_list(item.get("partial"))) or "None identified")
-        with right:
-            st.write("**Missing / not evidenced**")
-            st.write(", ".join(safe_list(item.get("missing"))) or "None identified")
-            st.write("**Candidate information**")
-            st.write("Location:", display_value(item.get("location")))
-            st.write("Notice period:", display_value(item.get("notice_period")))
-            st.write("Expected CTC:", display_value(item.get("expected_ctc")))
-        with st.expander("Requirement-level assessment and score breakdown"):
-            show_requirement_details(item.get("requirement_details", []))
-            score_breakdown(item.get("score_breakdown", {}))
-        if item.get("extraction_warning"):
-            st.warning(item["extraction_warning"])
-        render_interest_assessment(candidate_id, item.get("name", "Candidate"))
-
-
-def evaluate_one_candidate(candidate: dict, jd_details: dict) -> dict:
-    evaluation = analyze_candidate(
-        candidate,
-        jd_details["required_requirements"],
-        (jd_details.get("exp_min"), jd_details.get("exp_max")),
-        jd_details.get("role", "Not identified"),
+    st.write(
+        "**Assessment status:**",
+        display(application.assessment_status),
     )
-    result = dict(candidate)
-    result.update({
-        "match_score": evaluation["match_score"],
-        "interest_score": None,
-        "matched": evaluation["matched"],
-        "partial": evaluation["partial"],
-        "missing": evaluation["missing"],
-        "requirement_details": evaluation["requirement_details"],
-        "score_breakdown": evaluation["score_breakdown"],
-        "note": evaluation["recruiter_note"],
-        "role": evaluation.get("role", "Not identified"),
-    })
-    result["candidate_id"] = make_candidate_id(result)
-    return result
+
+    if application.assessment_coverage is not None:
+        st.write(
+            f"**Assessment coverage:** "
+            f"{application.assessment_coverage:.1f}%"
+        )
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+        st.write("**Matched requirements**")
+        matched = safe_list(application.matched_requirements)
+        st.write(", ".join(matched) if matched else "None identified")
+
+        st.write("**Partially matched**")
+        partial = safe_list(application.partial_requirements)
+        st.write(", ".join(partial) if partial else "None identified")
+
+    with col2:
+        st.write("**Not evidenced**")
+        missing = safe_list(application.missing_requirements)
+        st.write(", ".join(missing) if missing else "None identified")
+
+    evidence = application.requirement_evidence or []
+
+    if evidence:
+        with st.expander("View requirement-level evidence"):
+            for item in evidence:
+                if isinstance(item, dict):
+                    requirement = item.get("requirement", "Requirement")
+                    status = item.get("status", "Not assessed")
+                    evidence_text = item.get("evidence", "")
+
+                    st.write(f"**{requirement} — {status}**")
+
+                    if evidence_text:
+                        st.caption(str(evidence_text))
 
 
-# -------------------------------- Header -----------------------------------
+def show_application_summary(application):
+    candidate = application.candidate
+
+    st.markdown(f"### {candidate.name}")
+
+    a, b, c = st.columns(3)
+    a.metric("Pipeline stage", application.status)
+    b.metric("Job Match", get_score_label(application))
+    c.metric("Experience", display_experience(candidate.experience_years))
+
+    st.write("**Email:**", display(candidate.email))
+    st.write("**Phone:**", display(candidate.phone))
+    st.write("**Location:**", display(candidate.location))
+    st.write("**Notice period:**", display(candidate.notice_period))
+    st.write("**Expected CTC:**", display(candidate.expected_ctc))
+    st.write("**Source:**", display(candidate.source))
+
+    if candidate.is_synthetic:
+        st.warning(
+            "Synthetic demonstration profile. This is not a real applicant."
+        )
+
+    show_match_evidence(application)
+
+    with st.expander("Recruiter notes and candidate information"):
+        st.write("**Recruiter notes**")
+        st.write(application.recruiter_notes or "No notes recorded.")
+
+        if candidate.resume_text:
+            st.text_area(
+                "Extracted resume text",
+                candidate.resume_text,
+                height=180,
+                disabled=True,
+                key=f"resume_text_{application.id}",
+            )
+
+
+# ---------------------------------------------------------------------
+# Header and navigation
+# ---------------------------------------------------------------------
+
 st.title("🤖 TalentAI Scout")
-st.caption("AI-assisted job-description analysis and evidence-led candidate matching")
-st.markdown("📄 Job Description → 🧠 Requirement Extraction → 🎯 Job Match → 💬 Candidate Responses → 📊 Separate Interest Assessment")
-st.info("Ranking is determined by Job Match Score only. Interest is assessed separately from actual candidate responses. Human review is required.")
-if gemini_available():
-    st.success("Optional Gemini integration is configured. Deterministic scoring remains the basis of candidate ranking.")
-else:
-    st.warning("Gemini is not configured. Requirement extraction, profile extraction and scoring use deterministic logic; interest assessment uses a conservative fallback.")
+st.caption(
+    "Your recruitment workspace — from job opening to candidate joining."
+)
 
-tab_bulk, tab_single = st.tabs(["🔎 Find & Rank Candidates", "📄 Evaluate Single Candidate"])
+with st.sidebar:
+    st.title("TalentAI Scout")
+    st.caption("Recruiter workspace")
+
+    page = st.radio(
+        "Navigation",
+        [
+            "Dashboard",
+            "Job Openings",
+            "Screen Candidates",
+            "Candidate Pipeline",
+            "Interviews & Offers",
+            "Activity History",
+        ],
+    )
+
+    st.divider()
+    st.caption("AI-assisted screening | Human-led hiring decisions")
 
 
-# ============================ BULK SCREENING ==============================
-with tab_bulk:
-    if st.session_state.active_chat:
-        active_id = st.session_state.active_chat
-        active_candidate = next((x for x in st.session_state.results if x.get("candidate_id") == active_id), None)
-        if active_candidate is None:
-            st.session_state.active_chat = None
-            st.rerun()
-        st.subheader(f"Candidate engagement: {active_candidate.get('name', 'Candidate')}")
-        st.metric("Job Match Score (unchanged by interest)", f"{active_candidate.get('match_score', 0):.1f}%")
-        render_interest_assessment(active_id, active_candidate.get("name", "Candidate"))
-        if st.button("← Back to candidate results", key="back_from_engagement"):
-            st.session_state.active_chat = None
-            st.rerun()
+# ---------------------------------------------------------------------
+# DASHBOARD
+# ---------------------------------------------------------------------
+
+if page == "Dashboard":
+    st.subheader("Recruitment Dashboard")
+
+    stats = db.get_dashboard_stats()
+
+    metrics = st.columns(5)
+    metrics[0].metric("Total jobs", stats["total_jobs"])
+    metrics[1].metric("Open jobs", stats["open_jobs"])
+    metrics[2].metric("Candidates", stats["total_candidates"])
+    metrics[3].metric("Applications", stats["total_applications"])
+    metrics[4].metric("Joined", stats["joined"])
+
+    st.divider()
+
+    stage_columns = st.columns(5)
+    stage_columns[0].metric("Shortlisted", stats["shortlisted"])
+    stage_columns[1].metric("Interviews", stats["interview"])
+    stage_columns[2].metric("Selected", stats["selected"])
+    stage_columns[3].metric("Offers", stats["offers"])
+    stage_columns[4].metric("Pre-joining", stats["pre_joining"])
+
+    st.divider()
+    st.subheader("Recent job openings")
+
+    jobs = db.list_jobs()
+
+    if not jobs:
+        st.info("No jobs created yet. Go to Job Openings to create your first job.")
     else:
-        left, right = st.columns([2, 1])
-        with left:
-            st.subheader("Job description")
-            jd_file = st.file_uploader("Upload JD (PDF / DOCX / TXT)", type=["pdf", "docx", "txt"], key="bulk_jd_file")
-            jd_paste = st.text_area("Or paste the job description", height=190, key="bulk_jd_text", value=st.session_state.jd_cache)
-            jd_text = read_file(jd_file) if jd_file else jd_paste
-            st.subheader("Candidate resumes")
-            resume_files = st.file_uploader("Upload multiple resumes", type=["pdf", "docx", "txt"], accept_multiple_files=True, key="bulk_resume_files")
-            use_demo = st.checkbox("Include synthetic candidates from candidates.json", value=not bool(resume_files), key="include_demo")
-        with right:
-            st.subheader("Screening settings")
-            top_n = st.slider("Top N candidates to display", 1, 50, 10, key="bulk_top_n")
-            min_score = st.slider("Minimum Job Match Score", 0, 100, 0, key="bulk_min_score")
-            st.caption("Preferred requirements are reported separately and do not affect the score.")
-        if st.button("🔍 Analyze Job & Rank Candidates", type="primary", use_container_width=True, key="bulk_run"):
-            st.session_state.results = []
-            st.session_state.jd_details = {}
-            st.session_state.jd_cache = jd_text
-            reset_interest_state()
-            if not jd_text.strip():
-                st.error("Please enter or upload a job description.")
-            else:
-                try:
-                    jd_details = extract_requirement_details(jd_text)
-                    if not jd_details.get("required_requirements"):
-                        st.error("No mandatory requirements could be identified. Add clear required skills or qualifications to the job description.")
-                    else:
-                        candidates = []
-                        if resume_files:
-                            for upload in resume_files:
-                                try:
-                                    resume_text = read_file(upload)
-                                    profile = extract_candidate_profile(resume_text, upload.name)
-                                    profile["source_file"] = upload.name
-                                    profile["source_type"] = "Uploaded resume"
-                                    candidates.append(profile)
-                                except Exception as exc:
-                                    st.warning(str(exc))
-                        if use_demo:
-                            try:
-                                candidates.extend(load_demo_candidates())
-                            except Exception as exc:
-                                st.warning(str(exc))
-                        if not candidates:
-                            st.error("No readable candidates were available. Upload resumes or enable synthetic demo candidates.")
+        for job in jobs[:8]:
+            applications = db.list_applications(job_id=job.id)
+
+            with st.container(border=True):
+                left, middle, right = st.columns([3, 2, 1])
+
+                left.markdown(f"**{job.title}**")
+                left.caption(
+                    f"{display(job.department)} · {display(job.location)}"
+                )
+
+                middle.write(f"Status: **{job.status}**")
+                middle.write(f"Applications: **{len(applications)}**")
+
+                right.write(f"Openings: {job.openings}")
+
+
+# ---------------------------------------------------------------------
+# JOB OPENINGS
+# ---------------------------------------------------------------------
+
+elif page == "Job Openings":
+    st.subheader("Job Openings")
+
+    jobs = get_job_options()
+
+    with st.expander("➕ Create a new job opening", expanded=not jobs):
+        with st.form("create_job_form"):
+            title = st.text_input("Job title *")
+            department = st.text_input("Department")
+            location = st.text_input("Location")
+            employment_type = st.selectbox(
+                "Employment type",
+                ["Full-time", "Part-time", "Contract", "Internship", "Other"],
+            )
+
+            openings = st.number_input(
+                "Number of openings",
+                min_value=1,
+                max_value=500,
+                value=1,
+            )
+
+            salary_col1, salary_col2 = st.columns(2)
+
+            with salary_col1:
+                salary_min = st.number_input(
+                    "Minimum annual salary (₹)",
+                    min_value=0,
+                    value=0,
+                    step=50000,
+                )
+
+            with salary_col2:
+                salary_max = st.number_input(
+                    "Maximum annual salary (₹)",
+                    min_value=0,
+                    value=0,
+                    step=50000,
+                )
+
+            description = st.text_area(
+                "Complete job description *",
+                height=220,
+                placeholder=(
+                    "Paste the job description, including required skills, "
+                    "qualifications and experience."
+                ),
+            )
+
+            submitted = st.form_submit_button(
+                "Create job opening",
+                type="primary",
+                use_container_width=True,
+            )
+
+            if submitted:
+                if not title.strip() or not description.strip():
+                    st.error("Job title and job description are required.")
+
+                elif salary_max and salary_min > salary_max:
+                    st.error("Maximum salary cannot be lower than minimum salary.")
+
+                else:
+                    try:
+                        extracted = extract_requirement_details(description)
+
+                        required = safe_list(
+                            extracted.get("required_requirements")
+                        )
+                        preferred = safe_list(
+                            extracted.get("preferred_requirements")
+                        )
+
+                        if not required:
+                            st.error(
+                                "No mandatory requirements were identified. "
+                                "Add a clear Required Skills or Qualifications "
+                                "section to the job description."
+                            )
                         else:
-                            completed, failed = [], []
-                            progress = st.progress(0)
-                            status = st.empty()
-                            for index, candidate in enumerate(candidates):
-                                status.write(f"Evaluating {index + 1}/{len(candidates)}: {candidate.get('name', 'Candidate')}")
-                                try:
-                                    completed.append(evaluate_one_candidate(candidate, jd_details))
-                                except Exception as exc:
-                                    failed.append(f"{candidate.get('name', 'Candidate')}: {exc}")
-                                progress.progress((index + 1) / len(candidates))
-                            progress.empty()
-                            status.empty()
-                            # IMPORTANT: rank only by match_score; interest is not part of this key.
-                            completed.sort(key=lambda x: float(x.get("match_score", 0)), reverse=True)
-                            st.session_state.results = completed
-                            st.session_state.jd_details = jd_details
-                            if failed:
-                                with st.expander(f"Candidates needing review ({len(failed)})"):
-                                    for error in failed:
-                                        st.warning(error)
-                            if completed:
-                                st.success(f"Evaluated {len(completed)} candidate(s).")
-                                st.rerun()
-                            else:
-                                st.error("No candidates were successfully evaluated. Check the error messages and input files.")
-                except Exception as exc:
-                    st.error(f"Analysis failed: {exc}")
+                            job_id = db.create_job(
+                                title=title,
+                                department=department,
+                                location=location,
+                                employment_type=employment_type,
+                                salary_min=salary_min or None,
+                                salary_max=salary_max or None,
+                                description=description,
+                                required_requirements=required,
+                                preferred_requirements=preferred,
+                                experience_min=extracted.get("exp_min"),
+                                experience_max=extracted.get("exp_max"),
+                                openings=int(openings),
+                            )
 
-        if st.session_state.jd_details:
-            with st.expander("View extracted job requirements", expanded=True):
-                details = st.session_state.jd_details
-                st.write("**Detected role:**", details.get("role", "Not identified"))
-                exp_min, exp_max = details.get("exp_min"), details.get("exp_max")
-                if exp_min is None and exp_max is None:
-                    st.write("**Explicit experience requirement:** Not identified")
-                elif exp_max is None:
-                    st.write(f"**Explicit experience requirement:** {exp_min}+ years")
-                else:
-                    st.write(f"**Explicit experience requirement:** {exp_min}–{exp_max} years")
-                st.write("**Mandatory requirements**")
-                for requirement in details.get("required_requirements", []):
-                    st.write(f"• {requirement}")
-                st.write("**Preferred requirements (not scored)**")
-                preferred = details.get("preferred_requirements", [])
-                if preferred:
-                    for requirement in preferred:
+                            st.success(f"Job created successfully. Job ID: {job_id}")
+                            st.rerun()
+
+                    except Exception as exc:
+                        st.error(f"Could not create job: {exc}")
+
+    st.divider()
+    st.subheader("Manage existing jobs")
+
+    jobs = get_job_options()
+
+    if not jobs:
+        st.info("No job openings available.")
+    else:
+        for job in jobs:
+            applications = db.list_applications(job_id=job.id)
+
+            with st.expander(
+                f"{job.title} | {job.status} | {len(applications)} applications"
+            ):
+                left, right = st.columns(2)
+
+                with left:
+                    st.write("**Department:**", display(job.department))
+                    st.write("**Location:**", display(job.location))
+                    st.write("**Employment:**", display(job.employment_type))
+                    st.write("**Openings:**", job.openings)
+
+                    st.write("**Experience:**")
+                    if job.experience_min is None and job.experience_max is None:
+                        st.write("Not specified")
+                    elif job.experience_max is None:
+                        st.write(f"{job.experience_min}+ years")
+                    else:
+                        st.write(
+                            f"{job.experience_min}–{job.experience_max} years"
+                        )
+
+                with right:
+                    st.write("**Mandatory requirements**")
+                    for requirement in safe_list(job.required_requirements):
                         st.write(f"• {requirement}")
-                else:
-                    st.write("None identified")
-                st.caption("Extraction method: deterministic. Verify that the parser captured the requirements correctly.")
 
-        if st.session_state.results:
-            results = st.session_state.results
-            filtered = [item for item in results if float(item.get("match_score", 0)) >= min_score][:top_n]
-            st.divider()
-            st.subheader(f"🏆 Candidate shortlist ({len(filtered)} shown)")
-            c1, c2, c3, c4 = st.columns(4)
-            c1.metric("Total evaluated", len(results))
-            c2.metric("Highest Job Match", f"{results[0]['match_score']:.1f}%")
-            c3.metric("Average shown", f"{(sum(x['match_score'] for x in filtered) / len(filtered)):.1f}%" if filtered else "—")
-            c4.metric("At least 70%", sum(1 for x in filtered if x["match_score"] >= 70))
-            st.download_button("⬇️ Download CSV results", data=build_csv(filtered), file_name="talentai_candidate_results.csv", mime="text/csv", key="bulk_csv")
-            if not filtered:
-                st.info("No candidates meet the selected minimum score.")
-            for rank, item in enumerate(filtered, 1):
-                show_candidate_result(item, rank)
+                    st.write("**Preferred requirements**")
+                    for requirement in safe_list(job.preferred_requirements):
+                        st.write(f"• {requirement}")
+
+                st.write("**Job description**")
+                st.text_area(
+                    "Description",
+                    job.description,
+                    height=150,
+                    disabled=True,
+                    key=f"job_description_{job.id}",
+                )
+
+                new_status = st.selectbox(
+                    "Job status",
+                    db.JOB_STATUSES,
+                    index=db.JOB_STATUSES.index(job.status)
+                    if job.status in db.JOB_STATUSES else 0,
+                    key=f"job_status_{job.id}",
+                )
+
+                if st.button(
+                    "Update job status",
+                    key=f"update_job_{job.id}",
+                ):
+                    db.update_job(job.id, status=new_status)
+                    db.log_activity(
+                        "Job status updated",
+                        f"Job status changed to {new_status}.",
+                        job_id=job.id,
+                    )
+                    st.success("Job status updated.")
+                    st.rerun()
 
 
-# ============================ SINGLE CANDIDATE ============================
-with tab_single:
-    st.subheader("Evaluate one candidate")
-    col_jd, col_resume = st.columns(2)
-    with col_jd:
-        jd_single_file = st.file_uploader("Upload job description", type=["pdf", "docx", "txt"], key="single_jd_file")
-        jd_single_text = st.text_area("Or paste job description", height=200, key="single_jd_text")
-        jd_single = read_file(jd_single_file) if jd_single_file else jd_single_text
-    with col_resume:
-        resume_single_file = st.file_uploader("Upload candidate resume", type=["pdf", "docx", "txt"], key="single_resume_file")
-        resume_single_text = st.text_area("Or paste resume text", height=200, key="single_resume_text")
-        resume_single = read_file(resume_single_file) if resume_single_file else resume_single_text
-    if st.button("🎯 Evaluate candidate", type="primary", key="single_evaluate"):
-        st.session_state.eval_result = None
-        st.session_state.eval_interest = None
-        if not jd_single.strip() or not resume_single.strip():
-            st.warning("Please provide both a job description and a resume.")
-        else:
-            try:
-                with st.spinner("Evaluating candidate..."):
-                    result = analyze(jd_single, resume_single)
-                    profile = result.get("candidate_profile", {})
-                    result["candidate_id"] = make_candidate_id(profile)
-                    result["name"] = profile.get("name", "Candidate")
-                    result["source_file"] = profile.get("source_file", "Pasted/uploaded resume")
-                    result["experience"] = profile.get("experience")
-                    result["location"] = profile.get("location")
-                    result["notice_period"] = profile.get("notice_period")
-                    result["expected_ctc"] = profile.get("expected_ctc")
-                    result["interest_score"] = None
-                    result["note"] = result.get("recruiter_note", "No insight available.")
-                    st.session_state.eval_result = result
-            except Exception as exc:
-                st.error(f"Evaluation failed: {exc}")
-    if st.session_state.eval_result:
-        result = st.session_state.eval_result
-        st.divider()
-        st.success("Candidate evaluation completed.")
-        a, b, c = st.columns(3)
-        a.metric("Job Match Score", f"{result.get('match_score', 0):.1f}%")
-        b.metric("Candidate", result.get("name", "Candidate"))
-        c.metric("Experience", display_experience(result.get("experience")))
-        st.write("**Recruiter insight**")
-        st.write(result.get("note", "No insight available."))
-        st.write("**Requirement assessment**")
-        show_requirement_details(result.get("requirement_details", []))
-        score_breakdown(result.get("score_breakdown", {}))
-        if result.get("candidate_profile", {}).get("extraction_warning"):
-            st.warning(result["candidate_profile"]["extraction_warning"])
-        st.divider()
-        st.markdown("### Separate interest assessment")
-        st.caption("This is not included in the Job Match Score.")
-        with st.form("single_interest_form", clear_on_submit=True):
-            single_question = st.selectbox("Question", INTEREST_QUESTIONS, key="single_interest_question")
-            single_answer = st.text_area("Candidate's actual response", key="single_interest_answer")
-            single_submitted = st.form_submit_button("Assess response")
-        if single_submitted:
-            if not single_answer.strip():
-                st.warning("Enter the candidate's actual response.")
-            else:
+# ---------------------------------------------------------------------
+# SCREEN CANDIDATES
+# ---------------------------------------------------------------------
+
+elif page == "Screen Candidates":
+    st.subheader("Screen Candidates")
+    st.caption(
+        "Choose a saved job, upload resumes and evaluate candidates against "
+        "that job's requirements."
+    )
+
+    jobs = [
+        job for job in get_job_options()
+        if job.status == "Open"
+    ]
+
+    if not jobs:
+        st.warning("Create an Open job before screening candidates.")
+    else:
+        selected_job_id = st.selectbox(
+            "Select job opening",
+            [job.id for job in jobs],
+            format_func=lambda job_id: next(
+                f"{job.title} (ID: {job.id})"
+                for job in jobs if job.id == job_id
+            ),
+        )
+
+        job = db.get_job(selected_job_id)
+
+        st.markdown(f"### {job.title}")
+        st.caption(
+            f"{display(job.department)} · {display(job.location)}"
+        )
+
+        with st.expander("Review job requirements"):
+            st.write("**Mandatory requirements**")
+            for item in safe_list(job.required_requirements):
+                st.write(f"• {item}")
+
+            st.write("**Preferred requirements — not scored**")
+            for item in safe_list(job.preferred_requirements):
+                st.write(f"• {item}")
+
+        uploaded_files = st.file_uploader(
+            "Upload candidate resumes",
+            type=["pdf", "docx", "txt"],
+            accept_multiple_files=True,
+            key="screen_resume_upload",
+        )
+
+        include_demo = st.checkbox(
+            "Include synthetic demo candidates (for testing only)",
+            value=False,
+        )
+
+        st.info(
+            "Only upload resumes you are authorized to process. "
+            "Synthetic candidates are labelled and kept separate from "
+            "real applicants."
+        )
+
+        if st.button(
+            "Analyze resumes and save candidates",
+            type="primary",
+            use_container_width=True,
+        ):
+            candidates_to_process = []
+
+            if uploaded_files:
+                for uploaded_file in uploaded_files:
+                    try:
+                        resume_text = read_file(uploaded_file)
+                        profile = extract_candidate_profile(
+                            resume_text,
+                            uploaded_file.name,
+                        )
+
+                        profile["resume_text"] = resume_text
+                        profile["source_file"] = uploaded_file.name
+                        profile["source_type"] = "Uploaded resume"
+                        profile["is_synthetic"] = False
+
+                        candidates_to_process.append(profile)
+
+                    except Exception as exc:
+                        st.warning(str(exc))
+
+            if include_demo:
                 try:
-                    assessment = ai_assess_interest(result.get("name", "Candidate"), single_question, single_answer.strip(), [])
-                    st.session_state.eval_interest = assessment
-                    st.success(f"Sentiment: {assessment.get('sentiment', 'neutral').title()}")
-                    st.write(assessment.get("ai_followup", "Thank you for sharing."))
-                    st.caption("Separate qualitative indicator only; it does not change the match score.")
+                    candidates_to_process.extend(load_demo_candidates())
                 except Exception as exc:
-                    st.error(f"Interest assessment failed: {exc}")
-        if st.session_state.eval_interest:
-            st.write("**Latest response assessment:**", st.session_state.eval_interest.get("sentiment", "neutral").title())
-        st.download_button("Download single-candidate CSV", data=build_csv([result]), file_name="talentai_single_candidate.csv", mime="text/csv", key="single_csv")
-        if st.button("Clear evaluation", key="clear_single"):
-            st.session_state.eval_result = None
-            st.session_state.eval_interest = None
-            st.rerun()
+                    st.error(f"Could not load demo candidates: {exc}")
 
+            if not candidates_to_process:
+                st.warning("Upload at least one readable resume.")
+            else:
+                progress = st.progress(0)
+                status_text = st.empty()
+
+                saved = 0
+                skipped = 0
+                failed = []
+
+                total = len(candidates_to_process)
+
+                for index, profile in enumerate(candidates_to_process):
+                    candidate_name = str(
+                        profile.get("name") or f"Candidate {index + 1}"
+                    )
+
+                    status_text.write(
+                        f"Processing {index + 1} of {total}: {candidate_name}"
+                    )
+
+                    try:
+                        evaluation = analyze_candidate(
+                            profile,
+                            safe_list(job.required_requirements),
+                            (job.experience_min, job.experience_max),
+                            job.title,
+                        )
+
+                        score_scale = score_scale_for_job(job)
+
+                        candidate_id = db.create_or_get_candidate(
+                            name=candidate_name,
+                            email=profile.get("email"),
+                            phone=profile.get("phone"),
+                            location=profile.get("location"),
+                            skills=safe_list(profile.get("skills")),
+                            experience_years=profile.get("experience"),
+                            notice_period=profile.get("notice_period"),
+                            expected_ctc=profile.get("expected_ctc"),
+                            resume_filename=profile.get("source_file"),
+                            resume_text=profile.get("resume_text", ""),
+                            source=profile.get("source_file"),
+                            source_type=profile.get(
+                                "source_type", "Uploaded resume"
+                            ),
+                            profile_data={
+                                key: value
+                                for key, value in profile.items()
+                                if key not in {"resume_text"}
+                                and isinstance(
+                                    value,
+                                    (str, int, float, bool, list, dict, type(None)),
+                                )
+                            },
+                            is_synthetic=bool(
+                                profile.get("is_synthetic", False)
+                            ),
+                        )
+
+                        db.create_application(
+                            job_id=job.id,
+                            candidate_id=candidate_id,
+                            match_score=evaluation.get("match_score"),
+                            score_scale=score_scale,
+                            assessment_status=evaluation.get(
+                                "assessment_status", "Completed"
+                            ),
+                            assessment_coverage=evaluation.get(
+                                "assessment_coverage"
+                            ),
+                            matched_requirements=evaluation.get("matched", []),
+                            partial_requirements=evaluation.get("partial", []),
+                            missing_requirements=evaluation.get("missing", []),
+                            requirement_evidence=evaluation.get(
+                                "requirement_details", []
+                            ),
+                            score_breakdown=evaluation.get(
+                                "score_breakdown", {}
+                            ),
+                            recruiter_notes=evaluation.get(
+                                "recruiter_note", ""
+                            ),
+                        )
+
+                        saved += 1
+
+                    except ValueError as exc:
+                        if "already linked" in str(exc).lower():
+                            skipped += 1
+                        else:
+                            failed.append(f"{candidate_name}: {exc}")
+
+                    except Exception as exc:
+                        failed.append(f"{candidate_name}: {exc}")
+
+                    progress.progress((index + 1) / total)
+
+                progress.empty()
+                status_text.empty()
+
+                st.success(
+                    f"Screening complete: {saved} application(s) saved, "
+                    f"{skipped} duplicate(s) skipped."
+                )
+
+                if failed:
+                    with st.expander(f"Items needing attention ({len(failed)})"):
+                        for error in failed:
+                            st.warning(error)
+
+                st.rerun()
+
+        st.divider()
+        st.subheader("Existing applications for this job")
+
+        applications = db.list_applications(job_id=job.id)
+
+        if not applications:
+            st.info("No candidates have been screened for this job yet.")
+        else:
+            applications.sort(
+                key=lambda item: (
+                    item.match_score is not None,
+                    item.match_score or 0,
+                ),
+                reverse=True,
+            )
+
+            rows = []
+
+            for application in applications:
+                rows.append({
+                    "Candidate": application.candidate.name,
+                    "Stage": application.status,
+                    "Match score": get_score_label(application),
+                    "Assessment": display(application.assessment_status),
+                    "Experience": display_experience(
+                        application.candidate.experience_years
+                    ),
+                    "Type": (
+                        "Demo"
+                        if application.candidate.is_synthetic
+                        else "Applicant"
+                    ),
+                })
+
+            st.dataframe(
+                rows,
+                use_container_width=True,
+                hide_index=True,
+            )
+
+
+# ---------------------------------------------------------------------
+# CANDIDATE PIPELINE
+# ---------------------------------------------------------------------
+
+elif page == "Candidate Pipeline":
+    st.subheader("Candidate Pipeline")
+
+    jobs = get_job_options()
+
+    if not jobs:
+        st.info("Create a job opening first.")
+    else:
+        selected_job_id = st.selectbox(
+            "Filter by job",
+            [None] + [job.id for job in jobs],
+            format_func=lambda job_id: (
+                "All jobs"
+                if job_id is None
+                else next(
+                    job.title for job in jobs if job.id == job_id
+                )
+            ),
+        )
+
+        applications = db.list_applications(job_id=selected_job_id)
+
+        if not applications:
+            st.info("No applications found.")
+        else:
+            filter_status = st.selectbox(
+                "Filter by pipeline stage",
+                ["All stages"] + list(db.APPLICATION_STATUSES),
+            )
+
+            if filter_status != "All stages":
+                applications = [
+                    item for item in applications
+                    if item.status == filter_status
+                ]
+
+            applications.sort(
+                key=lambda item: (
+                    item.match_score is not None,
+                    item.match_score or 0,
+                ),
+                reverse=True,
+            )
+
+            st.caption(f"{len(applications)} application(s)")
+
+            st.download_button(
+                "Download pipeline CSV",
+                data=export_applications(applications),
+                file_name="talentai_pipeline.csv",
+                mime="text/csv",
+            )
+
+            for application in applications:
+                candidate = application.candidate
+                job = application.job
+
+                with st.expander(
+                    f"{candidate.name} | {job.title} | "
+                    f"{application.status} | {get_score_label(application)}"
+                ):
+                    show_application_summary(application)
+
+                    st.divider()
+                    st.markdown("#### Update recruitment stage")
+
+                    with st.form(
+                        f"stage_form_{application.id}"
+                    ):
+                        new_status = st.selectbox(
+                            "Pipeline stage",
+                            db.APPLICATION_STATUSES,
+                            index=(
+                                db.APPLICATION_STATUSES.index(application.status)
+                                if application.status in db.APPLICATION_STATUSES
+                                else 0
+                            ),
+                        )
+
+                        recruiter_notes = st.text_area(
+                            "Recruiter notes",
+                            value=application.recruiter_notes or "",
+                        )
+
+                        rejection_reason = st.text_input(
+                            "Reason (if rejected)",
+                            value=application.rejection_reason or "",
+                        )
+
+                        save_stage = st.form_submit_button(
+                            "Save changes",
+                            type="primary",
+                        )
+
+                        if save_stage:
+                            if new_status == "Joined":
+                                db.record_joining(application.id)
+                            else:
+                                db.update_application(
+                                    application.id,
+                                    status=new_status,
+                                    recruiter_notes=recruiter_notes,
+                                    rejection_reason=(
+                                        rejection_reason
+                                        if new_status == "Rejected"
+                                        else None
+                                    ),
+                                )
+
+                            if new_status == "Joined":
+                                db.update_application(
+                                    application.id,
+                                    recruiter_notes=recruiter_notes,
+                                )
+
+                            st.success("Application updated.")
+                            st.rerun()
+
+
+# ---------------------------------------------------------------------
+# INTERVIEWS AND OFFERS
+# ---------------------------------------------------------------------
+
+elif page == "Interviews & Offers":
+    st.subheader("Interviews & Offers")
+
+    applications = get_application_options()
+
+    if not applications:
+        st.info("Screen candidates before managing interviews and offers.")
+    else:
+        selected_application_id = st.selectbox(
+            "Select candidate application",
+            [application.id for application in applications],
+            format_func=lambda application_id: next(
+                f"{application.candidate.name} — {application.job.title} "
+                f"({application.status})"
+                for application in applications
+                if application.id == application_id
+            ),
+        )
+
+        application = db.get_application(selected_application_id)
+        candidate = application.candidate
+
+        st.markdown(f"### {candidate.name}")
+        st.caption(application.job.title)
+
+        interview_tab, offer_tab, joining_tab = st.tabs(
+            ["Interview management", "Offer & pre-joining", "Joining confirmation"]
+        )
+
+        # ---------------- Interview management ----------------
+
+        with interview_tab:
+            st.markdown("#### Schedule an interview")
+
+            with st.form("create_interview_form"):
+                round_name = st.selectbox(
+                    "Interview round",
+                    [
+                        "HR Screening",
+                        "Technical Round",
+                        "Functional Round",
+                        "Managerial Round",
+                        "Final Interview",
+                        "Other",
+                    ],
+                )
+
+                if round_name == "Other":
+                    round_name = st.text_input("Enter round name")
+
+                interviewer = st.text_input("Interviewer")
+
+                interview_date = st.date_input(
+                    "Interview date",
+                    value=datetime.now().date(),
+                )
+
+                interview_time = st.time_input(
+                    "Interview time",
+                    value=time(10, 0),
+                )
+
+                create_interview_button = st.form_submit_button(
+                    "Schedule interview",
+                    type="primary",
+                )
+
+                if create_interview_button:
+                    if not str(round_name).strip():
+                        st.error("Enter an interview round.")
+                    else:
+                        scheduled_at = datetime.combine(
+                            interview_date,
+                            interview_time,
+                        )
+
+                        db.create_interview(
+                            application_id=application.id,
+                            round_name=round_name,
+                            interviewer=interviewer,
+                            scheduled_at=scheduled_at,
+                        )
+
+                        db.update_application(
+                            application.id,
+                            status="Interview",
+                        )
+
+                        st.success("Interview scheduled.")
+                        st.rerun()
+
+            st.divider()
+            st.markdown("#### Interview history")
+
+            interviews = db.list_interviews(application.id)
+
+            if not interviews:
+                st.info("No interviews scheduled.")
+            else:
+                for interview in interviews:
+                    with st.expander(
+                        f"{interview.round_name} — {interview.status}"
+                    ):
+                        st.write(
+                            "**Scheduled:**",
+                            interview.scheduled_at or "Not scheduled",
+                        )
+                        st.write(
+                            "**Interviewer:**",
+                            display(interview.interviewer),
+                        )
+
+                        with st.form(
+                            f"interview_update_{interview.id}"
+                        ):
+                            interview_status = st.selectbox(
+                                "Interview status",
+                                [
+                                    "Scheduled",
+                                    "Completed",
+                                    "Cancelled",
+                                    "Rescheduled",
+                                ],
+                                index=[
+                                    "Scheduled",
+                                    "Completed",
+                                    "Cancelled",
+                                    "Rescheduled",
+                                ].index(interview.status)
+                                if interview.status in [
+                                    "Scheduled",
+                                    "Completed",
+                                    "Cancelled",
+                                    "Rescheduled",
+                                ] else 0,
+                            )
+
+                            rating = st.number_input(
+                                "Rating (out of 5)",
+                                min_value=0.0,
+                                max_value=5.0,
+                                value=float(interview.rating or 0),
+                                step=0.5,
+                            )
+
+                            feedback = st.text_area(
+                                "Interview feedback",
+                                value=interview.feedback or "",
+                            )
+
+                            save_feedback = st.form_submit_button(
+                                "Save interview feedback"
+                            )
+
+                            if save_feedback:
+                                db.update_interview(
+                                    interview.id,
+                                    status=interview_status,
+                                    rating=rating or None,
+                                    feedback=feedback,
+                                )
+
+                                st.success("Interview feedback saved.")
+                                st.rerun()
+
+        # ---------------- Offer and pre-joining ----------------
+
+        with offer_tab:
+            st.markdown("#### Offer management")
+
+            offer = db.get_offer(application.id)
+
+            with st.form("offer_form"):
+                offered_ctc = st.number_input(
+                    "Offered annual CTC (₹)",
+                    min_value=0.0,
+                    value=float(offer.offered_ctc or 0) if offer else 0.0,
+                    step=50000.0,
+                )
+
+                offer_date = st.date_input(
+                    "Offer date",
+                    value=(
+                        offer.offer_date.date()
+                        if offer and offer.offer_date
+                        else datetime.now().date()
+                    ),
+                )
+
+                expected_joining = st.date_input(
+                    "Expected joining date",
+                    value=(
+                        offer.expected_joining_date.date()
+                        if offer and offer.expected_joining_date
+                        else datetime.now().date()
+                    ),
+                )
+
+                offer_statuses = [
+                    "Draft",
+                    "Sent",
+                    "Accepted",
+                    "Declined",
+                    "Withdrawn",
+                ]
+
+                current_offer_status = offer.status if offer else "Draft"
+
+                offer_status = st.selectbox(
+                    "Offer status",
+                    offer_statuses,
+                    index=(
+                        offer_statuses.index(current_offer_status)
+                        if current_offer_status in offer_statuses
+                        else 0
+                    ),
+                )
+
+                existing_docs = (
+                    "\n".join(offer.pre_joining_documents or [])
+                    if offer else ""
+                )
+
+                documents_text = st.text_area(
+                    "Pre-joining documents checklist",
+                    value=existing_docs,
+                    placeholder=(
+                        "Identity proof\n"
+                        "Address proof\n"
+                        "Educational certificates\n"
+                        "Previous employment documents"
+                    ),
+                    help="Enter one document per line. This tracks checklist items; it does not verify documents.",
+                )
+
+                offer_notes = st.text_area(
+                    "Offer notes",
+                    value=offer.notes if offer else "",
+                )
+
+                save_offer = st.form_submit_button(
+                    "Save offer details",
+                    type="primary",
+                )
+
+                if save_offer:
+                    documents = [
+                        line.strip()
+                        for line in documents_text.splitlines()
+                        if line.strip()
+                    ]
+
+                    db.create_or_update_offer(
+                        application_id=application.id,
+                        offered_ctc=offered_ctc or None,
+                        offer_date=datetime.combine(
+                            offer_date, time.min
+                        ),
+                        expected_joining_date=datetime.combine(
+                            expected_joining, time.min
+                        ),
+                        status=offer_status,
+                        notes=offer_notes,
+                        pre_joining_documents=documents,
+                    )
+
+                    if offer_status in ("Sent", "Accepted"):
+                        db.update_application(
+                            application.id,
+                            status="Offer",
+                        )
+
+                    elif offer_status == "Declined":
+                        db.update_application(
+                            application.id,
+                            status="Rejected",
+                            rejection_reason="Offer declined",
+                        )
+
+                    elif offer_status == "Withdrawn":
+                        db.update_application(
+                            application.id,
+                            status="Withdrawn",
+                        )
+
+                    st.success("Offer details saved.")
+                    st.rerun()
+
+            if offer:
+                st.divider()
+                st.markdown("#### Pre-joining checklist")
+
+                for document in offer.pre_joining_documents or []:
+                    st.write(f"• {document}")
+
+                st.caption(
+                    "This is a tracking checklist only. "
+                    "Actual document collection and verification must be "
+                    "handled through an authorized secure process."
+                )
+
+        # ---------------- Actual joining ----------------
+
+        with joining_tab:
+            st.markdown("#### Confirm actual joining")
+
+            st.warning(
+                "Offer acceptance is not the same as joining. "
+                "Only record Joined after the candidate has actually joined."
+            )
+
+            if application.status == "Joined":
+                st.success(
+                    f"Joining recorded: {application.joined_at}"
+                )
+            else:
+                joining_date = st.date_input(
+                    "Actual joining date",
+                    value=datetime.now().date(),
+                    key=f"actual_joining_{application.id}",
+                )
+
+                confirm = st.checkbox(
+                    "I confirm that the candidate has actually joined.",
+                    key=f"confirm_joining_{application.id}",
+                )
+
+                if st.button(
+                    "Confirm candidate joined",
+                    type="primary",
+                    disabled=not confirm,
+                ):
+                    db.record_joining(
+                        application.id,
+                        datetime.combine(joining_date, time.min),
+                    )
+
+                    st.success("Candidate marked as Joined.")
+                    st.rerun()
+
+
+# ---------------------------------------------------------------------
+# ACTIVITY HISTORY
+# ---------------------------------------------------------------------
+
+elif page == "Activity History":
+    st.subheader("Recruitment Activity History")
+
+    jobs = get_job_options()
+
+    selected_job_id = st.selectbox(
+        "Filter activity by job",
+        [None] + [job.id for job in jobs],
+        format_func=lambda job_id: (
+            "All jobs"
+            if job_id is None
+            else next(
+                job.title for job in jobs if job.id == job_id
+            )
+        ),
+    )
+
+    activities = db.list_activities(
+        job_id=selected_job_id,
+        limit=200,
+    )
+
+    if not activities:
+        st.info("No recruitment activity recorded yet.")
+    else:
+        for activity in activities:
+            with st.container(border=True):
+                st.write(f"**{activity.action}**")
+                st.write(activity.description)
+                st.caption(
+                    f"{activity.created_at} · "
+                    f"Job ID: {display(activity.job_id)} · "
+                    f"Application ID: {display(activity.application_id)}"
+                )
+
+
+# ---------------------------------------------------------------------
+# Footer
+# ---------------------------------------------------------------------
 
 st.divider()
-st.caption("TalentAI Scout | AI-assisted candidate evaluation | Job Match Score determines ranking | Human review required")
-st.caption("AI outputs may be incomplete or incorrect. Verify candidate claims and evidence against the original resume before making decisions.")
+
+st.caption(
+    "TalentAI Scout | Persistent recruitment workspace | "
+    "Evidence-led AI screening | Human-led hiring decisions"
+)
+
+st.caption(
+    "AI assessments may be incomplete or incorrect. Verify candidate "
+    "information against original documents. Match scores are decision "
+    "support, not automatic hiring decisions."
+)
