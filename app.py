@@ -494,7 +494,7 @@ elif page == "Job Openings":
                             )
 
                             st.success(f"Job created successfully. Job ID: {job_id}")
-                            st.rerun()
+            
 
                     except Exception as exc:
                         st.error(f"Could not create job: {exc}")
