@@ -1,11 +1,11 @@
 [theme]
 base = "dark"
-primaryColor = "#2563EB"
-backgroundColor = "#0B1220"
-secondaryBackgroundColor = "#162033"
-textColor = "#E5EAF3"
-linkColor = "#60A5FA"
-codeBackgroundColor = "#111827"
+primaryColor = "#4F8CFF"
+backgroundColor = "#0A0F1C"
+secondaryBackgroundColor = "#121C2E"
+textColor = "#E8EDF7"
+linkColor = "#79A9FF"
+codeBackgroundColor = "#101827"
 font = "sans serif"
 
 [server]
