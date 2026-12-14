@@ -27,18 +27,279 @@ st.set_page_config(
     layout="wide",
 )
 
+# ---------------------------------------------------------------------
+# PREMIUM UI STYLING
+# ---------------------------------------------------------------------
+
 st.markdown(
     """
     <style>
-    .stApp { background: #0f172a; }
-    section[data-testid="stSidebar"] { background: #172338; }
-    div[data-testid="stMetric"] {
-        background: #1e293b;
-        padding: 14px;
-        border-radius: 10px;
+    :root {
+        --app-bg: #0A0F1C;
+        --panel-bg: #121C2E;
+        --panel-hover: #19263B;
+        --border: rgba(148, 163, 184, 0.16);
+        --text-main: #E8EDF7;
+        --text-muted: #94A3B8;
+        --accent: #4F8CFF;
+        --accent-light: #79A9FF;
     }
-    div[data-testid="stMetric"] label { color: #cbd5e1; }
-    .block-container { padding-top: 2rem; }
+
+    /* Main background */
+    .stApp {
+        background:
+            radial-gradient(
+                ellipse at 15% 0%,
+                rgba(37, 99, 235, 0.13),
+                transparent 36%
+            ),
+            linear-gradient(
+                145deg,
+                #0A0F1C,
+                #0D1728 55%,
+                #0A0F1C
+            );
+        color: var(--text-main);
+    }
+
+    /* Content area */
+    .block-container {
+        max-width: 1500px;
+        padding-top: 2.2rem;
+        padding-bottom: 3rem;
+    }
+
+    /* Headings */
+    h1 {
+        color: #F8FAFC !important;
+        font-weight: 800 !important;
+        letter-spacing: -1.2px !important;
+    }
+
+    h2, h3, h4 {
+        color: #E8EDF7 !important;
+        font-weight: 700 !important;
+        letter-spacing: -0.4px;
+    }
+
+    /* Text */
+    p, label {
+        color: var(--text-main);
+    }
+
+    [data-testid="stCaptionContainer"] {
+        color: var(--text-muted) !important;
+    }
+
+    /* Sidebar */
+    section[data-testid="stSidebar"] {
+        background: linear-gradient(
+            180deg,
+            #111D31,
+            #0C1525
+        );
+        border-right: 1px solid var(--border);
+    }
+
+    section[data-testid="stSidebar"] > div {
+        padding-top: 1.8rem;
+    }
+
+    section[data-testid="stSidebar"] h1 {
+        font-size: 1.45rem !important;
+        letter-spacing: -0.6px !important;
+    }
+
+    section[data-testid="stSidebar"] [data-testid="stRadio"] label {
+        border-radius: 9px;
+        padding: 5px 8px;
+        transition: background 0.2s ease;
+    }
+
+    section[data-testid="stSidebar"] [data-testid="stRadio"] label:hover {
+        background: rgba(79, 140, 255, 0.12);
+    }
+
+    /* Metric cards */
+    div[data-testid="stMetric"] {
+        background: linear-gradient(
+            145deg,
+            rgba(25, 39, 61, 0.96),
+            rgba(17, 28, 46, 0.96)
+        );
+        border: 1px solid var(--border);
+        border-radius: 15px;
+        padding: 18px 18px 16px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+        transition: transform 0.2s ease, border-color 0.2s ease;
+    }
+
+    div[data-testid="stMetric"]:hover {
+        transform: translateY(-2px);
+        border-color: rgba(79, 140, 255, 0.45);
+    }
+
+    div[data-testid="stMetric"] label {
+        color: #A9B8CC !important;
+        font-size: 0.84rem !important;
+        font-weight: 600 !important;
+    }
+
+    div[data-testid="stMetric"] [data-testid="stMetricValue"] {
+        color: #F8FAFC !important;
+        font-size: 1.8rem !important;
+        font-weight: 750 !important;
+    }
+
+    /* Buttons */
+    .stButton > button,
+    .stFormSubmitButton > button,
+    .stDownloadButton > button {
+        border-radius: 10px;
+        min-height: 42px;
+        font-weight: 650;
+        border: 1px solid rgba(79, 140, 255, 0.32);
+        transition: all 0.2s ease;
+    }
+
+    .stButton > button[kind="primary"],
+    .stFormSubmitButton > button[kind="primary"] {
+        background: linear-gradient(
+            135deg,
+            #3478F6,
+            #2563EB
+        );
+        color: white;
+        border: none;
+        box-shadow: 0 5px 16px rgba(37, 99, 235, 0.22);
+    }
+
+    .stButton > button:hover,
+    .stFormSubmitButton > button:hover,
+    .stDownloadButton > button:hover {
+        border-color: var(--accent-light);
+        transform: translateY(-1px);
+    }
+
+    /* Text inputs */
+    .stTextInput input,
+    .stNumberInput input,
+    .stTextArea textarea,
+    .stDateInput input,
+    .stTimeInput input {
+        background: #111D30 !important;
+        color: #E8EDF7 !important;
+        border: 1px solid #2A3A52 !important;
+        border-radius: 9px !important;
+    }
+
+    .stTextInput input:focus,
+    .stNumberInput input:focus,
+    .stTextArea textarea:focus {
+        border-color: var(--accent) !important;
+        box-shadow: 0 0 0 1px var(--accent) !important;
+    }
+
+    /* Dropdowns */
+    div[data-baseweb="select"] > div {
+        background: #111D30;
+        border-color: #2A3A52;
+        border-radius: 9px;
+    }
+
+    /* Forms */
+    [data-testid="stForm"] {
+        background: rgba(18, 28, 46, 0.55);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 20px;
+    }
+
+    /* Expanders */
+    [data-testid="stExpander"] {
+        background: rgba(18, 28, 46, 0.72);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        overflow: hidden;
+    }
+
+    [data-testid="stExpander"] summary {
+        font-weight: 650;
+    }
+
+    [data-testid="stExpander"] summary:hover {
+        color: var(--accent-light);
+    }
+
+    /* Tabs */
+    .stTabs [data-baseweb="tab-list"] {
+        gap: 8px;
+        border-bottom: 1px solid var(--border);
+    }
+
+    .stTabs [data-baseweb="tab"] {
+        border-radius: 8px 8px 0 0;
+        padding: 10px 16px;
+        font-weight: 600;
+    }
+
+    .stTabs [aria-selected="true"] {
+        color: var(--accent-light) !important;
+        border-bottom-color: var(--accent) !important;
+    }
+
+    /* Data tables */
+    [data-testid="stDataFrame"] {
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        overflow: hidden;
+    }
+
+    /* Alerts */
+    [data-testid="stAlert"] {
+        border-radius: 11px;
+        border: 1px solid var(--border);
+    }
+
+    /* Dividers */
+    hr {
+        border-color: var(--border) !important;
+        margin-top: 1.5rem;
+        margin-bottom: 1.5rem;
+    }
+
+    /* File uploader */
+    [data-testid="stFileUploader"] {
+        background: rgba(18, 28, 46, 0.55);
+        border: 1px dashed #405575;
+        border-radius: 12px;
+        padding: 12px;
+    }
+
+    /* Checkboxes and radio controls */
+    .stCheckbox label,
+    .stRadio label {
+        color: #DCE5F2 !important;
+    }
+
+    /* Responsive design */
+    @media (max-width: 768px) {
+        .block-container {
+            padding: 1.2rem 1rem 2rem;
+        }
+
+        h1 {
+            font-size: 1.8rem !important;
+        }
+
+        div[data-testid="stMetric"] {
+            padding: 12px;
+        }
+
+        div[data-testid="stMetric"] [data-testid="stMetricValue"] {
+            font-size: 1.35rem !important;
+        }
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -46,7 +307,7 @@ st.markdown(
 
 
 # ---------------------------------------------------------------------
-# Helpers
+# HELPERS
 # ---------------------------------------------------------------------
 
 def safe_list(value: Any) -> list[str]:
@@ -316,7 +577,7 @@ def show_application_summary(application):
 
 
 # ---------------------------------------------------------------------
-# Header and navigation
+# HEADER AND NAVIGATION
 # ---------------------------------------------------------------------
 
 st.title("🤖 TalentAI Scout")
@@ -495,7 +756,6 @@ elif page == "Job Openings":
 
                             st.success(f"Job created successfully. Job ID: {job_id}")
                             st.rerun()
-            
 
                     except Exception as exc:
                         st.error(f"Could not create job: {exc}")
@@ -777,8 +1037,6 @@ elif page == "Screen Candidates":
                         for error in failed:
                             st.warning(error)
 
-              
-
         st.divider()
         st.subheader("Existing applications for this job")
 
@@ -976,8 +1234,7 @@ elif page == "Interviews & Offers":
             ["Interview management", "Offer & pre-joining", "Joining confirmation"]
         )
 
-        # ---------------- Interview management ----------------
-
+        # Interview management
         with interview_tab:
             st.markdown("#### Schedule an interview")
 
@@ -1062,26 +1319,21 @@ elif page == "Interviews & Offers":
                         with st.form(
                             f"interview_update_{interview.id}"
                         ):
+                            interview_status_options = [
+                                "Scheduled",
+                                "Completed",
+                                "Cancelled",
+                                "Rescheduled",
+                            ]
+
                             interview_status = st.selectbox(
                                 "Interview status",
-                                [
-                                    "Scheduled",
-                                    "Completed",
-                                    "Cancelled",
-                                    "Rescheduled",
-                                ],
-                                index=[
-                                    "Scheduled",
-                                    "Completed",
-                                    "Cancelled",
-                                    "Rescheduled",
-                                ].index(interview.status)
-                                if interview.status in [
-                                    "Scheduled",
-                                    "Completed",
-                                    "Cancelled",
-                                    "Rescheduled",
-                                ] else 0,
+                                interview_status_options,
+                                index=(
+                                    interview_status_options.index(interview.status)
+                                    if interview.status in interview_status_options
+                                    else 0
+                                ),
                             )
 
                             rating = st.number_input(
@@ -1112,8 +1364,7 @@ elif page == "Interviews & Offers":
                                 st.success("Interview feedback saved.")
                                 st.rerun()
 
-        # ---------------- Offer and pre-joining ----------------
-
+        # Offer and pre-joining
         with offer_tab:
             st.markdown("#### Offer management")
 
@@ -1179,7 +1430,10 @@ elif page == "Interviews & Offers":
                         "Educational certificates\n"
                         "Previous employment documents"
                     ),
-                    help="Enter one document per line. This tracks checklist items; it does not verify documents.",
+                    help=(
+                        "Enter one document per line. This tracks checklist "
+                        "items; it does not verify documents."
+                    ),
                 )
 
                 offer_notes = st.text_area(
@@ -1248,8 +1502,7 @@ elif page == "Interviews & Offers":
                     "handled through an authorized secure process."
                 )
 
-        # ---------------- Actual joining ----------------
-
+        # Actual joining
         with joining_tab:
             st.markdown("#### Confirm actual joining")
 
@@ -1329,7 +1582,7 @@ elif page == "Activity History":
 
 
 # ---------------------------------------------------------------------
-# Footer
+# FOOTER
 # ---------------------------------------------------------------------
 
 st.divider()
